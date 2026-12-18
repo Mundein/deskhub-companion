@@ -43,11 +43,11 @@ const allText = (w) => [...w.dom.byId.values()].map((n) => textOf(n)).join(' ');
 
 // ============================== version ==============================
 
-test('version reads 1.4.0 in package.json and the lockfile', () => {
-  assert.strictEqual(JSON.parse(read('package.json')).version, '1.4.0');
+test('version reads 1.4.1 in package.json and the lockfile', () => {
+  assert.strictEqual(JSON.parse(read('package.json')).version, '1.4.1');
   const lock = JSON.parse(read('package-lock.json'));
-  assert.strictEqual(lock.version, '1.4.0');
-  assert.strictEqual(lock.packages[''].version, '1.4.0');
+  assert.strictEqual(lock.version, '1.4.1');
+  assert.strictEqual(lock.packages[''].version, '1.4.1');
 });
 
 // ============================== §1 silent update ==============================
