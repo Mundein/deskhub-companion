@@ -1,0 +1,18 @@
+{
+  "frozen_now": "2026-12-17T10:04:05-08:00",
+  "frozen_epoch": 1797530645,
+  "photos_names_sorted": [
+    "beach.jpg",
+    "cat.png"
+  ],
+  "photos_index_at_frozen": 0,
+  "photos_showing_at_frozen": "beach.jpg",
+  "volatile_fields": [
+    "age_ms",
+    "ts"
+  ],
+  "weather_urls": [
+    "https://api.open-meteo.com/v1/forecast?latitude=37.7749&longitude=-122.4194&current=temperature_2m,weather_code&hourly=temperature_2m&forecast_days=2&timezone=US%2FPacific&temperature_unit=fahrenheit",
+    "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=37.7749&longitude=-122.4194&current=us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone&timezone=US%2FPacific"
+  ]
+}

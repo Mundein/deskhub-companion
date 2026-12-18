@@ -1,0 +1,62 @@
+# Release pipeline (v1.4.0, OTA spec Part B; drafted here, live once the
+# Mundein/deskhub-companion repo exists - repo creation and the first
+# tag are the coordinator's steps).
+#
+# On a version tag (v1.4.0, ...), a Windows runner builds the one-click
+# installer and attaches exactly the three files electron-updater's
+# GitHub provider reads to the GitHub Release for that tag:
+#   DeskHub-Companion-Setup-<version>.exe   the installer
+#   DeskHub-Companion-Setup-<version>.exe.blockmap
+#   latest.yml                               what installed copies check
+# Installed copies find the new release by themselves (app-update.yml
+# inside the app names this repo) and install it silently on restart.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write # create the release and upload its files
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The tag must match package.json's version, or installed copies
+      # would be told about a version the files do not carry.
+      - name: Check the tag matches the version
+        shell: bash
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          if [ "v$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version $v" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: npm test
+
+      # dist:win builds with --publish never; the upload is the next step.
+      - name: Build the Windows installer
+        run: npm run dist:win
+
+      - name: Attach installer, blockmap and latest.yml to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/DeskHub-Companion-Setup-*.exe
+            dist/DeskHub-Companion-Setup-*.exe.blockmap
+            dist/latest.yml
+          fail_on_unmatched_files: true

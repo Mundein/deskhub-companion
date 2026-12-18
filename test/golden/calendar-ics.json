@@ -1,0 +1,37 @@
+{
+  "id": "calendar",
+  "title": "Calendar",
+  "type": "cards",
+  "cards": [
+    {
+      "label": "TODAY",
+      "value": "Thu, Dec 17",
+      "sub": "1 event"
+    },
+    {
+      "label": "12:04 PM - 1:04 PM",
+      "value": "Later today sync",
+      "sub": "Desk"
+    },
+    {
+      "label": "TOMORROW",
+      "value": "Fri, Dec 18",
+      "sub": "3 events"
+    },
+    {
+      "label": "ALL DAY",
+      "value": "All day thing",
+      "sub": ""
+    },
+    {
+      "label": "9:00 AM - 10:00 AM",
+      "value": "Weekly sync",
+      "sub": "Office"
+    },
+    {
+      "label": "6:30 PM - 7:30 PM",
+      "value": "A very long event title...",
+      "sub": "Some place with a name long enough to..."
+    }
+  ]
+}

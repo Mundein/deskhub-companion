@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Local files only; no remote scripts, styles, or network from the page. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <title>DeskHub Companion</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ======================= Main view (Companion) =======================
+       The home screen, in the device's own visual language: black room,
+       lowercase wordmark, the FACE she picked (v1.4.0: the companion's
+       studio, the Today glance face, a photo frame or a clock), presence
+       chips, and the day-to-day controls. Nothing technical lives here. -->
+  <main id="view-main" class="view main-view">
+    <div class="topbar">
+      <span class="brand"><span class="brand-mark"></span><span class="wordmark">deskhub</span></span>
+      <!-- Design pass B1: the pill is a pure presence dot; the headline
+           below is the one statement of mode. -->
+      <span id="mode-pill" class="mode-pill" role="img" aria-label="Mode"><span id="mode-dot" class="mode-dot"></span></span>
+    </div>
+
+    <!-- The face area. One face shows at a time (faces.js). -->
+    <div id="face-area" class="face-area">
+      <!-- Companion: the studio scene (scenes.js) with the companion in it. -->
+      <div id="face-companion" class="face face-companion studio">
+        <div id="scene" class="scene"></div>
+        <div class="stage">
+          <img id="flux-img" src="flux/flux-idle.png" alt="Your DeskHub companion">
+          <!-- The moon companion has no artwork file in the app; a plain
+               crescent stands for it here. The board draws the real one. -->
+          <svg id="moon-art" viewBox="0 0 100 100" hidden aria-label="The Moon companion">
+            <defs>
+              <mask id="moon-cut">
+                <rect width="100" height="100" fill="white"></rect>
+                <circle cx="63" cy="36" r="30" fill="black"></circle>
+              </mask>
+            </defs>
+            <circle cx="45" cy="52" r="34" fill="#ffcf00" mask="url(#moon-cut)"></circle>
+          </svg>
+        </div>
+      </div>
+      <!-- Today (wish list 1A.4): clock, this month with today marked,
+           weather, next event and her photo, all at once. -->
+      <div id="face-today" class="face face-today" hidden>
+        <div class="today-left">
+          <div id="t-time" class="t-time tnum"></div>
+          <div id="t-date" class="t-date"></div>
+          <div id="t-month" class="t-month" aria-label="This month"></div>
+        </div>
+        <div class="today-right">
+          <img id="t-photo" class="t-photo" alt="Your photo" hidden>
+          <div id="t-photo-empty" class="t-photo t-photo-empty">Add a photo in Faces</div>
+          <div id="t-wx" class="t-line"></div>
+          <div id="t-next" class="t-line t-muted"></div>
+        </div>
+      </div>
+      <!-- Photo frame: her photos, one at a time. -->
+      <div id="face-photo" class="face face-photo" hidden>
+        <img id="p-photo" class="p-photo" alt="Your photo" hidden>
+        <div id="p-empty" class="p-empty">No photos yet. Add one in Faces</div>
+      </div>
+      <!-- Clock: a big clock, the companion beside it. -->
+      <div id="face-clock" class="face face-clock" hidden>
+        <div class="clock-col">
+          <div id="c-time" class="c-time tnum"></div>
+          <div id="c-date" class="c-date"></div>
+        </div>
+        <img id="c-comp" class="c-comp" src="flux/flux-idle.png" alt="">
+      </div>
+    </div>
+
+    <div id="state-word" class="state-word">Idle</div>
+    <div id="state-detail" class="detail"></div>
+
+    <div class="chips" id="chips">
+      <span class="chip"><span id="chip-companion-dot" class="chip-dot"></span><span id="chip-companion">Flux</span></span>
+      <span class="chip"><span id="conn-dot" class="chip-dot off"></span><span id="chip-board">Board · waiting</span></span>
+      <span id="agent-chips" class="agent-chips"></span>
+    </div>
+
+    <!-- Design pass B3: one fixed-height band for the board's status and
+         its action, in every state, so the controls below never move. -->
+    <div class="status-band">
+      <div id="pair-hint" class="hint-line" hidden>Board not connected yet</div>
+      <button id="pair-btn" class="btn-secondary" type="button" hidden>Connect your board</button>
+    </div>
+    <div id="discovery-warn" class="warn-line" hidden></div>
+    <div id="main-warn" class="warn-line" hidden></div>
+
+    <div id="update-banner" class="banner" hidden>
+      <span id="update-banner-text">A new version is ready</span>
+      <button id="update-install" class="btn-secondary" type="button">Restart to update</button>
+    </div>
+
+    <!-- Faces (wish list 1A.5): picking a face is a main interaction. -->
+    <div class="ctl-head">
+      <span class="ctl-label">Faces</span>
+      <button id="faces-all" class="btn-text" type="button">All faces</button>
+    </div>
+    <div id="face-strip" class="face-strip" role="radiogroup" aria-label="Face"></div>
+
+    <div class="ctl-label">Mode</div>
+    <div class="override-row">
+      <div id="override" class="seg" role="radiogroup" aria-label="Companion state">
+        <button data-v="auto">Auto</button>
+        <button data-v="idle">Idle</button>
+        <button data-v="music">Music</button>
+        <button data-v="busy" title="Sent to the board as the state &quot;building&quot;">Busy</button>
+      </div>
+    </div>
+    <div class="ctl-help">Auto follows what this computer is doing.</div>
+
+    <!-- Design pass B2: who sits at the desk is a choice of character,
+         drawn as character chips, not a second segmented control. -->
+    <div class="ctl-label">Who sits at the desk</div>
+    <div id="companion-picker" class="char-picker" role="radiogroup" aria-label="Which companion">
+      <button data-v="flux" class="char-chip"><img src="flux/flux-idle.png" alt=""><span>Flux</span></button>
+      <button data-v="dip" class="char-chip"><img src="flux/dip-idle.png" alt=""><span>Dip</span></button>
+      <button data-v="moon" class="char-chip"><span class="char-moon" aria-hidden="true"></span><span>Moon</span></button>
+    </div>
+  </main>
+
+  <!-- ======================= Faces view =======================
+       The gallery (wish list 1A.5): her faces and the rest of the
+       gallery as tiles, each with its own settings; and the plan
+       (1A.6): from a time, show a face. -->
+  <main id="view-faces" class="view settings-view" hidden>
+    <div class="topbar"><span class="brand"><span class="brand-mark"></span><span class="wordmark">deskhub</span></span></div>
+    <div class="view-head"><span class="view-title">Faces</span><button id="faces-back" class="btn-text" type="button">Back</button></div>
+    <div class="section-label">Your faces</div>
+    <div id="faces-mine" class="tile-grid"></div>
+    <div class="section-label" id="faces-gallery-label">Gallery</div>
+    <div id="faces-gallery" class="tile-grid"></div>
+
+    <section class="panel">
+      <header><h2>Plan</h2></header>
+      <p class="panel-text">Change faces by the time of day, on its own.</p>
+      <div class="conn-row">
+        <span class="conn-name">Follow the plan</span>
+        <span id="plan-status" class="conn-status"></span>
+        <button id="plan-toggle" class="btn-secondary" type="button">Turn on</button>
+      </div>
+      <div id="plan-rows" class="plan-rows"></div>
+      <div class="row"><button id="plan-add" class="btn-secondary" type="button">Add a time</button></div>
+    </section>
+  </main>
+
+  <!-- ======================= Market view =======================
+       Everything the DeskHub can do. Built into the app, so each entry
+       says whether it is set up and offers its one action. Nothing here
+       reaches the board. -->
+  <main id="view-market" class="view settings-view" hidden>
+    <div class="topbar"><span class="brand"><span class="brand-mark"></span><span class="wordmark">deskhub</span></span></div>
+    <div class="view-head"><span class="view-title">Market</span></div>
+    <p class="hint view-intro">Everything your DeskHub can do. It is all built into the app, so there is nothing to install. An entry marked “Not set up yet” needs a step or two first.</p>
+    <div id="market-list"></div>
+  </main>
+
+  <!-- ======================= Settings view =======================
+       Design pass D2: two cards. "Your DeskHub" is everything the board
+       shows; "App" is updates and the optional mirror. No ports, paths,
+       zone names or update addresses anywhere (A1-A3). -->
+  <main id="view-settings" class="view settings-view" hidden>
+    <div class="topbar"><span class="brand"><span class="brand-mark"></span><span class="wordmark">deskhub</span></span></div>
+    <div class="view-head"><span class="view-title">Settings</span></div>
+
+    <section class="panel">
+      <header><h2>Your DeskHub</h2></header>
+      <div class="conn-rows">
+        <div class="conn-row">
+          <span class="conn-name">Board</span>
+          <span id="h-board-status" class="conn-status"></span>
+          <button id="h-board-btn" class="btn-secondary" type="button">Connect your board</button>
+        </div>
+        <div class="conn-row">
+          <span class="conn-name">Spotify</span>
+          <span id="h-sp-status" class="conn-status"></span>
+          <button id="h-sp-connect" class="btn-secondary" type="button">Set up Spotify</button>
+        </div>
+        <div class="conn-row">
+          <span class="conn-name">Weather</span>
+          <span id="h-wx-status" class="conn-status"></span>
+          <button id="h-wx-btn" class="btn-secondary" type="button">Pick your place</button>
+        </div>
+        <div class="conn-row">
+          <span class="conn-name">Calendar</span>
+          <span id="h-cal-status" class="conn-status"></span>
+          <button id="h-cal-btn" class="btn-secondary" type="button">Add a calendar</button>
+        </div>
+        <div class="conn-row">
+          <span class="conn-name">Photos</span>
+          <span class="conn-stack">
+            <span id="h-photos-status" class="conn-status"></span>
+            <button id="h-photos-open" class="btn-text btn-inline" type="button">Open folder</button>
+          </span>
+          <button id="h-photos-add" class="btn-secondary" type="button">Add a photo</button>
+        </div>
+        <div class="conn-row">
+          <span class="conn-name">Night hours</span>
+          <span id="h-night-status" class="conn-status"></span>
+          <button id="h-night-btn" class="btn-secondary" type="button">Turn off</button>
+        </div>
+        <div class="conn-row">
+          <label class="conn-name" for="h-tz">Time zone</label>
+          <select id="h-tz" class="conn-select"></select>
+        </div>
+      </div>
+
+      <!-- Shortcuts (design pass A3): a row editor. One row = a name, the
+           app it opens (chosen with the file picker) and Remove. -->
+      <div class="sub-head">
+        <span class="sub-title">Shortcuts</span>
+        <span class="sub-note">Buttons on your board that open apps on this computer</span>
+      </div>
+      <div id="sc-rows" class="sc-rows"></div>
+      <div class="row"><button id="sc-add" class="btn-secondary" type="button">Add a shortcut</button></div>
+    </section>
+
+    <section class="panel">
+      <header><h2>App</h2></header>
+      <div class="conn-rows">
+        <div class="conn-row conn-row-top">
+          <span class="conn-name">Updates</span>
+          <span class="conn-stack">
+            <span id="u-status" class="conn-status">Up to date</span>
+            <span id="u-version" class="conn-meta">Version</span>
+          </span>
+          <span class="conn-btns">
+            <button id="u-install" class="btn-primary" type="button" hidden>Restart to update</button>
+            <button id="u-check" class="btn-secondary" type="button">Check now</button>
+          </span>
+        </div>
+        <label class="check-row">
+          <input id="u-auto" type="checkbox">
+          Check for updates automatically
+        </label>
+        <div class="conn-row">
+          <span class="conn-name">Mirror another computer</span>
+          <span id="m-status" class="conn-status">Off</span>
+          <button id="m-btn" class="btn-secondary" type="button">Mirror a host</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== Guided flow view =====================
+       One guided connection at a time (flows.js + connections.js). It
+       is a sheet over the app: the tab bar hides while it is open, and
+       Close (top right) is the one way out (design pass C4). -->
+  <main id="view-flow" class="view flow-view" hidden>
+    <div class="flow-head">
+      <span id="flow-title" class="view-title">Connect</span>
+      <button id="flow-close" class="btn-text" type="button">Close</button>
+    </div>
+    <div id="flow-body"></div>
+  </main>
+
+  <!-- Tab bar, styled after the device's: small capitals, the active
+       tab underlined in its own colour. -->
+  <nav id="tabbar" class="tabbar">
+    <button id="to-main" class="tab tab-companion sel" type="button">Companion</button>
+    <button id="to-market" class="tab tab-market" type="button">Market</button>
+    <button id="to-settings" class="tab tab-settings" type="button">Settings</button>
+  </nav>
+  <script src="faces.js"></script>
+  <script src="scenes.js"></script>
+  <script src="crop.js"></script>
+  <script src="flows.js"></script>
+  <script src="connections.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

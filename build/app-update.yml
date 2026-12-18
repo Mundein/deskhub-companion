@@ -1,0 +1,4 @@
+owner: Mundein
+repo: deskhub-companion
+provider: github
+updaterCacheDirName: deskhub-companion-updater

@@ -1,0 +1,102 @@
+{
+  "name": "deskhub-companion",
+  "productName": "DeskHub Companion",
+  "version": "1.4.0",
+  "description": "Desktop companion for DeskHub: mirrors the board's companion state, serves this machine's own companion feed, and hosts the board's tabs (weather, calendar, photos, shortcuts, Spotify).",
+  "main": "src/main.js",
+  "deskhub": {
+    "windowsDelivery": "nsis"
+  },
+  "private": true,
+  "license": "UNLICENSED",
+  "author": "DeskHub",
+  "scripts": {
+    "start": "electron .",
+    "feed": "node src/headless.js",
+    "test": "node --test \"test/*.test.js\"",
+    "check": "node --check src/main.js && node --check src/updater.js && node --check src/preload.js && node --check src/renderer/renderer.js && node --check src/renderer/flows.js && node --check src/renderer/connections.js && node --check src/renderer/faces.js && node --check src/renderer/scenes.js && node --check src/renderer/crop.js && node --check scripts/make-feed.js && node --check src/headless.js && for f in src/core/*.js; do node --check \"$f\" || exit 1; done && node --test \"test/*.test.js\"",
+    "icons": "node scripts/make-icons.js",
+    "dist:linux": "electron-builder --linux dir --publish never",
+    "dist:linux-zip": "electron-builder --linux zip --x64 --publish never",
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "electron-builder --mac dmg zip --publish never",
+    "dist:mac-zip": "electron-builder --mac zip --publish never",
+    "dist:win-zip": "electron-builder --win zip --x64 --publish never",
+    "previews": "electron --ozone-platform=headless --disable-gpu scripts/previews/run.js"
+  },
+  "build": {
+    "appId": "local.deskhub.companion",
+    "productName": "DeskHub Companion",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "build/tray*.png",
+      "package.json"
+    ],
+    "extraResources": [],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Mundein",
+        "repo": "deskhub-companion"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "signAndEditExecutable": false,
+      "artifactName": "DeskHub-Companion-${version}-win-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "build/app-update.yml",
+          "to": "app-update.yml"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "DeskHub-Companion-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.utilities",
+      "artifactName": "DeskHub-Companion-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "artifactName": "DeskHub-Companion-${version}-linux-${arch}.${ext}"
+    }
+  },
+  "dependencies": {
+    "bonjour-service": "^1.2.1",
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0"
+  }
+}

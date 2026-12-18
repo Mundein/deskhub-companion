@@ -1,0 +1,46 @@
+{
+  "plugins": [
+    {
+      "id": "weather",
+      "name": "Weather + Air Quality",
+      "version": "1.0.0",
+      "description": "Current conditions, the next six hours, and US AQI with the dominant pollutant, from Open-Meteo (no API key).",
+      "source": "weather"
+    },
+    {
+      "id": "calendar",
+      "name": "Calendar",
+      "version": "1.1.0",
+      "description": "Today + the next few days, grouped by day. Reads a published iCal (.ics) address or file, or a local calendar.json.",
+      "source": "calendar"
+    },
+    {
+      "id": "hello",
+      "name": "Hello (demo)",
+      "version": "1.0.0",
+      "description": "A trivial demo plugin: one card, one ping action. Ships so a fresh install has something to install.",
+      "source": "hello"
+    },
+    {
+      "id": "photos",
+      "name": "Photos",
+      "version": "1.0.0",
+      "description": "Your own pictures as a photo frame: drop JPG or PNG files into the photos folder and they rotate on the desk display.",
+      "source": "photos"
+    },
+    {
+      "id": "shortcuts",
+      "name": "Shortcuts",
+      "version": "1.0.0",
+      "description": "Buttons that open your apps and web pages on this computer. The list is yours, typed into setup on this machine.",
+      "source": "shortcuts"
+    },
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "version": "1.0.0",
+      "description": "Music from your own Spotify account: now playing plus play/pause/skip, signed in with your own Spotify app credentials.",
+      "source": "spotify"
+    }
+  ]
+}

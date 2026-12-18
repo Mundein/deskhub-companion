@@ -1,0 +1,106 @@
+{
+  "weather": {
+    "id": "weather",
+    "title": "Weather",
+    "type": "cards",
+    "cards": [
+      {
+        "label": "SAN FRANCISCO",
+        "value": "62\u00b0F",
+        "sub": "Partly cloudy"
+      },
+      {
+        "label": "HOURLY",
+        "value": "10a 60\u00b0 | 11a 61\u00b0 | 12p 62\u00b0",
+        "sub": "1p 63\u00b0 | 2p 64\u00b0 | 3p 65\u00b0"
+      },
+      {
+        "label": "AIR QUALITY",
+        "value": "47 US AQI",
+        "sub": "Good | mainly PM2.5"
+      }
+    ]
+  },
+  "calendar": {
+    "id": "calendar",
+    "title": "Calendar",
+    "type": "cards",
+    "cards": [
+      {
+        "label": "TODAY",
+        "value": "Thu, Dec 17",
+        "sub": "1 event"
+      },
+      {
+        "label": "12:04 PM - 1:04 PM",
+        "value": "Later today sync",
+        "sub": "Desk"
+      },
+      {
+        "label": "TOMORROW",
+        "value": "Fri, Dec 18",
+        "sub": "2 events"
+      },
+      {
+        "label": "ALL DAY",
+        "value": "All day thing",
+        "sub": ""
+      },
+      {
+        "label": "6:30 PM - 7:30 PM",
+        "value": "A very long event title...",
+        "sub": "Some place with a name long enough to..."
+      }
+    ]
+  },
+  "photos": {
+    "id": "photos",
+    "title": "Photos",
+    "type": "cards",
+    "cards": [
+      {
+        "label": "PHOTOS",
+        "value": "2 pictures",
+        "sub": "beach.jpg"
+      },
+      {
+        "label": "SHOWING",
+        "value": "beach.jpg",
+        "sub": "1 of 2"
+      }
+    ]
+  },
+  "shortcuts": {
+    "id": "shortcuts",
+    "title": "Shortcuts",
+    "type": "cards",
+    "cards": [
+      {
+        "label": "NEWS",
+        "value": "News",
+        "sub": "web page"
+      },
+      {
+        "label": "NOTES",
+        "value": "Notes",
+        "sub": "app"
+      }
+    ]
+  },
+  "music": {
+    "id": "music",
+    "title": "Music",
+    "type": "music",
+    "configured": false,
+    "playing": false,
+    "track": "",
+    "artist": "",
+    "album": ""
+  },
+  "_envelope_keys": [
+    "alerts",
+    "tabs",
+    "ts"
+  ],
+  "_alerts": []
+}

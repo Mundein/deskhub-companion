@@ -1,0 +1,39 @@
+{
+  "no_client_id": {
+    "id": "music",
+    "title": "Music",
+    "type": "music",
+    "configured": false,
+    "playing": false,
+    "track": "",
+    "artist": "",
+    "album": ""
+  },
+  "client_id_no_tokens": {
+    "id": "music",
+    "title": "Music",
+    "type": "music",
+    "configured": false,
+    "playing": false,
+    "track": "",
+    "artist": "",
+    "album": ""
+  },
+  "playing": {
+    "id": "music",
+    "title": "Music",
+    "type": "music",
+    "configured": true,
+    "playing": true,
+    "track": "Test Song",
+    "artist": "Test Artist",
+    "album": "Test Album",
+    "progress_ms": 61000,
+    "duration_ms": 200000,
+    "age_ms": 0,
+    "device": "Test Device",
+    "art": true,
+    "art_key": "spotify:track:ABC123",
+    "liked": true
+  }
+}

@@ -1,0 +1,480 @@
+/* ---------------------------------------------------------------------------
+   DeskHub Companion window (v1.3.0 polish pass, v1.4.0 design gate).
+   Design language, from the device via the reference build picked in
+   1.2.0: a black room, white lettering, one companion in the middle of
+   it. The companion stage is the one rich moment; everything around it
+   stays quiet.
+
+   The rules this sheet keeps:
+   - One tinted neutral ramp (--n-*) for every surface, line and text.
+     Three text roles: primary, secondary, muted.
+   - Colour is meaning, used sparingly: orange = home (Companion),
+     teal = work in progress (printing / Settings), yellow = music
+     (Market), light blue = rest. Green/red only on status dots and
+     result lines. No gradients, glows or coloured shadows.
+   - Spacing on a 4px rhythm. Weights 400-600 only. Numbers in
+     tabular figures.
+   - Labels in the device's small capitals (font-variant-caps) over
+     sentence-case text, never shouted uppercase with wide tracking.
+   - Radii nest: an inner corner = outer corner - the padding between.
+   - One easing curve, short, and only where it explains a change.
+   - v1.4.0 (design pass F1): one type scale, five sizes only:
+     page title 20, headline 22, companion headline 34, body 15,
+     meta 13. Secondary text sits one step up the ramp (--text-2 is
+     lighter than before) so it still reads at arm's length.
+   - v1.4.0 (B4/C1/C8): exactly three button looks. Primary (filled,
+     one per screen), secondary (outlined) and text (no box). A
+     destructive action is red in whichever look it has.
+--------------------------------------------------------------------------- */
+:root {
+  /* Neutral ramp, faintly cool, from the room to the brightest text. */
+  --n-0: #000000;   /* the room */
+  --n-1: #0e0f11;   /* panels */
+  --n-2: #16171a;   /* raised controls, segmented track */
+  --n-3: #1e1f23;   /* hover, selected segment */
+  --n-4: #2a2b30;   /* lines */
+  --n-5: #3a3b41;   /* strong lines, focus ring base */
+  --text-1: #f3f3f5; /* primary */
+  --text-2: #b9bac1; /* secondary (F1: one step lighter) */
+  --text-3: #8a8b93; /* muted (F1: one step lighter) */
+
+  --orange: #ff8b1f;
+  --teal: #2dd4bf;
+  --yellow: #ffd21f;
+  --blue: #7cc4ff;
+  --ok: #3ccf91;
+  --bad: #ff6b55;
+  --stage: #081429; /* the board's own screen colour */
+
+  --r-panel: 16px;
+  --r-control: 10px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --t: 140ms;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+/* The hidden attribute must always win: several components below set
+   an explicit display (flex/block) for their visible state, which
+   would otherwise override the UA's [hidden] rule and leave banners
+   and alternate artwork on screen when they should be gone. */
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  background: var(--n-0);
+  color: var(--text-1);
+  font: 400 15px/1.45 ui-rounded, "SF Pro Rounded", "Segoe UI Variable Text",
+    "Segoe UI", system-ui, sans-serif;
+  padding-bottom: 60px; /* room for the tab bar */
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.45; }
+:focus-visible { outline: 2px solid var(--text-2); outline-offset: 2px; }
+.tnum, .result-text, .now-line, .pick-meta, .conn-status, .t-time, .c-time {
+  font-variant-numeric: tabular-nums;
+}
+/* A thin scrollbar that keeps to the room's colours (F4). */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--n-4); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--n-5); }
+
+/* ------------------------------ buttons -------------------------------
+   Three looks only (B4/C1). Primary: filled, light, one per screen.
+   Secondary: outlined. Text: no box, for Back, Close and quiet extras.
+   Red means it removes something (C8). */
+.btn-primary, .btn-secondary {
+  border-radius: var(--r-control); padding: 8px 16px; font-weight: 600; font-size: 15px;
+  transition: background var(--t) var(--ease), border-color var(--t) var(--ease);
+  white-space: nowrap;
+}
+.btn-primary { background: var(--text-1); color: var(--n-0); border: 1px solid var(--text-1); }
+.btn-primary:hover:not(:disabled) { background: #d9d9de; }
+.btn-primary.btn-danger { background: var(--bad); border-color: var(--bad); color: var(--n-0); }
+.btn-primary.btn-danger:hover:not(:disabled) { background: #ff8572; }
+.btn-secondary { background: transparent; color: var(--text-1); border: 1px solid var(--n-5); font-weight: 500; }
+.btn-secondary:hover:not(:disabled) { background: var(--n-3); border-color: var(--text-3); }
+.btn-text {
+  background: none; border: 0; color: var(--text-2); padding: 8px 4px; font-weight: 500;
+  border-radius: 6px; min-height: 36px;
+}
+.btn-text:hover:not(:disabled) { color: var(--text-1); }
+.btn-text-danger { color: var(--bad); }
+.btn-text-danger:hover:not(:disabled) { color: #ff8572; }
+
+/* ------------------------------ home ---------------------------------- */
+.main-view { padding: 16px 20px 8px; }
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 12px; min-height: 28px;
+}
+.brand { display: inline-flex; align-items: center; gap: 8px; }
+.brand-mark { width: 10px; height: 10px; border-radius: 3px; background: var(--orange); }
+.wordmark { font-size: 16px; font-weight: 600; letter-spacing: 0; }
+/* B1: the mode pill is presence only, a dot. */
+.mode-pill { display: inline-flex; align-items: center; padding: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--n-2); border-radius: 999px; padding: 4px 12px; font-size: 13px; color: var(--text-2);
+}
+.mode-dot, .chip-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.mode-dot { width: 10px; height: 10px; }
+.mode-dot.orange, .chip-dot.orange, .chip-dot.busy { background: var(--orange); }
+.mode-dot.teal, .chip-dot.teal { background: var(--teal); }
+.mode-dot.yellow, .chip-dot.yellow { background: var(--yellow); }
+.mode-dot.blue, .chip-dot.blue { background: var(--blue); }
+.mode-dot.plain, .chip-dot.plain { background: var(--text-1); }
+.chip-dot.ok { background: var(--ok); }
+.chip-dot.bad { background: var(--bad); }
+.chip-dot.off { background: var(--text-3); }
+
+/* The face area: a fixed height in every face, so nothing under it
+   moves when the face changes. */
+.face-area { height: 232px; }
+.face { height: 100%; border-radius: 20px; overflow: hidden; background: var(--stage); }
+
+/* Companion face: the studio. The scene fills the box; the companion
+   (the .stage, kept as it was) stands in front of the desk. */
+.studio { position: relative; }
+.scene { position: absolute; inset: 0; }
+.scene svg.scene-art { width: 100%; height: 100%; display: block; }
+.stage {
+  position: relative;
+  display: flex; justify-content: center; align-items: flex-end;
+  height: 100%; padding: 12px;
+}
+.stage img {
+  width: auto; max-width: 44%; max-height: 132px; height: auto; display: block;
+  border-radius: 8px;
+  image-rendering: pixelated;
+}
+/* The Moon's crescent (kept from 1.2.3: a real size, never collapsed). */
+.stage svg { width: 192px; height: 192px; display: block; }
+.studio .stage svg { width: 120px; height: 120px; }
+
+/* Today face (1A.4): clock and month on the left, photo, weather and
+   next event on the right. */
+.face-today { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 14px; }
+.today-left, .today-right { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.t-time { font-size: 34px; font-weight: 600; line-height: 1; }
+.t-date { font-size: 13px; color: var(--text-2); }
+.t-month { margin-top: 6px; font-size: 11px; color: var(--text-2); }
+.m-row { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; line-height: 18px; }
+.m-head { color: var(--text-3); }
+.m-today { background: var(--orange); color: var(--n-0); border-radius: 9px; font-weight: 600; }
+.t-photo { width: 100%; height: 112px; object-fit: cover; border-radius: 10px; display: block; }
+.t-photo-empty {
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  background: rgba(255, 255, 255, 0.05); color: var(--text-3); font-size: 13px; padding: 8px;
+}
+.t-line { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t-muted { color: var(--text-2); }
+
+/* Photo face. */
+.face-photo { display: flex; align-items: center; justify-content: center; background: var(--n-0); border: 1px solid var(--n-4); }
+.p-photo { width: 100%; height: 100%; object-fit: cover; display: block; }
+.p-empty { color: var(--text-3); font-size: 13px; }
+
+/* Clock face. */
+.face-clock { display: flex; align-items: center; justify-content: space-around; padding: 16px; }
+.clock-col { display: flex; flex-direction: column; gap: 6px; }
+.c-time { font-size: 64px; font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
+.c-date { font-size: 15px; color: var(--text-2); }
+.c-comp { width: 120px; height: auto; image-rendering: pixelated; }
+
+.state-word {
+  font-size: 34px; font-weight: 600; text-align: center; margin-top: 16px;
+  line-height: 1.15; letter-spacing: -0.01em;
+}
+.detail { color: var(--text-2); text-align: center; min-height: 22px; margin-top: 4px; }
+.chips {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px;
+}
+.agent-chips { display: contents; }
+/* B3: one band, always 64px, for the board's status and its button. */
+.status-band {
+  height: 64px; margin-top: 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+}
+.hint-line { color: var(--text-2); font-size: 13px; text-align: center; }
+.warn-line { color: var(--bad); font-size: 13px; text-align: center; margin-top: 8px; }
+.ctl-head { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; }
+.ctl-label {
+  font-variant-caps: all-small-caps; letter-spacing: 0.04em; color: var(--text-2);
+  font-size: 15px; font-weight: 500; text-align: center; margin: 16px 0 8px;
+}
+.ctl-head .ctl-label { margin: 0; }
+.ctl-help { color: var(--text-3); font-size: 13px; text-align: center; margin-top: 6px; }
+.override-row { display: flex; justify-content: center; }
+.seg {
+  display: inline-flex; background: var(--n-2); border-radius: var(--r-control); padding: 4px; gap: 2px;
+}
+.seg button {
+  background: none; border: 0; padding: 6px 14px; border-radius: 6px; color: var(--text-2);
+  transition: background var(--t) var(--ease), color var(--t) var(--ease);
+}
+.seg button:hover { color: var(--text-1); }
+.seg button.sel { background: var(--n-4); color: var(--text-1); font-weight: 600; }
+
+/* B2: character chips, a thumbnail and a name; the chosen one is
+   outlined in the home's orange, the others step back. */
+.char-picker { display: flex; justify-content: center; gap: 8px; }
+.char-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--n-2); border: 1px solid var(--n-4); border-radius: 999px;
+  padding: 4px 14px 4px 4px; color: var(--text-1); opacity: 0.6;
+  transition: opacity var(--t) var(--ease), border-color var(--t) var(--ease);
+}
+.char-chip:hover { opacity: 0.85; }
+.char-chip.sel { opacity: 1; border-color: var(--orange); font-weight: 600; }
+.char-chip img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; image-rendering: pixelated; background: var(--stage); }
+.char-moon {
+  width: 28px; height: 28px; border-radius: 50%; background: var(--stage); position: relative; overflow: hidden;
+}
+.char-moon::before {
+  content: ""; position: absolute; left: 6px; top: 6px; width: 16px; height: 16px; border-radius: 50%;
+  box-shadow: inset -5px -2px 0 0 var(--yellow);
+}
+
+/* The face strip (1A.5): her faces as small tiles. */
+.face-strip { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; align-items: center; }
+.face-tile-mini {
+  background: var(--n-2); border: 1px solid var(--n-4); border-radius: var(--r-control);
+  padding: 8px 14px; color: var(--text-2); font-weight: 500;
+}
+.face-tile-mini:hover { color: var(--text-1); border-color: var(--n-5); }
+.face-tile-mini.sel { color: var(--text-1); border-color: var(--orange); background: var(--n-3); }
+.strip-note { color: var(--text-3); font-size: 13px; }
+
+.banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 8px; padding: 8px 8px 8px 16px;
+  background: var(--n-1); border: 1px solid var(--n-4); border-radius: var(--r-control);
+}
+
+/* ------------------------------ tab bar -------------------------------
+   B4: the active tab is said by its colour twice, text and a 3px line. */
+.tabbar {
+  position: fixed; left: 0; right: 0; bottom: 0; height: 52px;
+  display: flex; background: var(--n-0); border-top: 1px solid var(--n-4);
+}
+.tab {
+  flex: 1; background: none; border: 0; border-bottom: 3px solid transparent;
+  color: var(--text-3); font-variant-caps: all-small-caps; letter-spacing: 0.05em; font-size: 15px; font-weight: 600;
+}
+.tab:hover { color: var(--text-2); }
+.tab-companion.sel { color: var(--orange); border-bottom-color: var(--orange); }
+.tab-market.sel { color: var(--yellow); border-bottom-color: var(--yellow); }
+.tab-settings.sel { color: var(--teal); border-bottom-color: var(--teal); }
+
+/* ------------------------------ pages ---------------------------------- */
+.settings-view, .flow-view { padding: 16px 20px 32px; }
+.view-head, .flow-head {
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; min-height: 36px;
+}
+.view-title { font-size: 20px; font-weight: 600; }
+.view-intro { margin: 0 0 16px; }
+.hint { color: var(--text-2); font-size: 13px; }
+.section-label {
+  font-variant-caps: all-small-caps; letter-spacing: 0.04em; color: var(--text-2); font-size: 15px; font-weight: 500;
+  margin: 8px 0;
+}
+.panel {
+  background: var(--n-1); border: 1px solid var(--n-4); border-radius: var(--r-panel);
+  padding: 16px; margin-bottom: 12px;
+}
+.panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.panel h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.panel-text { color: var(--text-2); margin: 6px 0 0; font-size: 13px; }
+.pill { font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.pill.st-ok { color: var(--ok); }
+.row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 12px; }
+.market-row header { margin-bottom: 8px; }
+.market-desc { color: var(--text-2); font-size: 15px; margin: 0; }
+.market-foot { margin-top: 12px; }
+
+/* Settings rows: name, status (or value), action. */
+.conn-rows { margin-top: 12px; border-top: 1px solid var(--n-4); }
+.conn-row {
+  display: grid; grid-template-columns: 112px 1fr auto; align-items: center; gap: 12px;
+  min-height: 56px; padding: 8px 0; border-bottom: 1px solid var(--n-4);
+}
+.conn-row-top { align-items: start; }
+.conn-name { font-weight: 500; font-size: 15px; color: var(--text-1); }
+.conn-status { color: var(--text-2); font-size: 13px; min-width: 0; }
+.conn-status.ok { color: var(--ok); }
+.conn-status.bad { color: var(--bad); }
+.conn-status.value { color: var(--text-1); font-size: 15px; }
+.conn-stack { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.conn-meta { color: var(--text-3); font-size: 13px; }
+.conn-btns { display: flex; align-items: center; gap: 4px; }
+.btn-inline { padding: 0; min-height: 0; text-align: left; align-self: flex-start; font-size: 13px; }
+.conn-select {
+  grid-column: 2 / 4; background: var(--n-0); border: 1px solid var(--n-4); border-radius: var(--r-control);
+  padding: 8px 10px; color: var(--text-1);
+}
+.check-row {
+  display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--n-4);
+  color: var(--text-2); font-size: 15px;
+}
+input[type="checkbox"] { accent-color: var(--text-1); width: 16px; height: 16px; margin: 0; }
+.sub-head { display: flex; flex-direction: column; gap: 2px; margin-top: 16px; }
+.sub-title { font-weight: 500; }
+.sub-note { color: var(--text-2); font-size: 13px; }
+.sc-rows { display: grid; gap: 6px; margin-top: 8px; }
+.sc-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
+.sc-what { color: var(--text-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-empty { color: var(--text-3); font-size: 13px; }
+
+input[type="text"], input[type="password"], textarea {
+  width: 100%; background: var(--n-0); border: 1px solid var(--n-4); border-radius: var(--r-control);
+  padding: 8px 10px; color: var(--text-1);
+}
+input[type="text"]:hover, input[type="password"]:hover { border-color: var(--n-5); }
+input[type="text"]:focus, input[type="password"]:focus { border-color: var(--text-3); outline: none; }
+input.invalid { border-color: var(--bad); }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-2); }
+
+/* Faces gallery (1A.5). */
+.tile-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.face-tile {
+  background: var(--n-1); border: 1px solid var(--n-4); border-radius: var(--r-panel); padding: 10px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.face-tile.sel { border-color: var(--orange); }
+.face-art { height: 72px; border-radius: 10px; background: var(--stage); margin-bottom: 4px; position: relative; overflow: hidden; }
+.face-art-companion { background: var(--stage) url("flux/flux-idle.png") center / contain no-repeat; image-rendering: pixelated; }
+.face-art-today::before {
+  content: "9:41"; position: absolute; left: 10px; top: 10px; font-weight: 600; font-size: 20px; color: var(--text-1);
+}
+.face-art-today::after {
+  content: ""; position: absolute; right: 10px; top: 10px; width: 44%; height: 52px; border-radius: 6px;
+  background: repeating-linear-gradient(90deg, var(--n-4) 0 4px, transparent 4px 9px), var(--n-2);
+}
+.face-art-photo { background: linear-gradient(160deg, #2b3d5c, #6b4b5b 60%, #c98a5a); }
+.face-art-clock::before {
+  content: "10:08"; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-weight: 600; font-size: 28px; color: var(--text-1);
+}
+.face-name { font-weight: 600; }
+.face-line { color: var(--text-2); font-size: 13px; min-height: 36px; }
+.face-btns { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+
+/* The plan (1A.6). */
+.plan-rows { display: grid; gap: 6px; margin-top: 10px; }
+.plan-row { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.plan-row select { flex: 1; min-width: 0; }
+.plan-row .btn-text { flex: none; }
+.plan-word { color: var(--text-2); }
+.plan-row select, select {
+  background: var(--n-0); border: 1px solid var(--n-4); border-radius: var(--r-control); padding: 6px 8px; color: var(--text-1);
+}
+
+/* ------------------------------ guided flows -------------------------
+   F2: one card, fixed spacing; the action row sits 20px from the card's
+   bottom and right edges on every step. */
+.flow-view.accent-main .step-label { color: var(--orange); }
+.flow-view.accent-market .step-label { color: var(--yellow); }
+.flow-view.accent-settings .step-label { color: var(--teal); }
+.step {
+  background: var(--n-1); border: 1px solid var(--n-4); border-radius: var(--r-panel);
+  padding: 20px; display: flex; flex-direction: column; min-height: 320px;
+}
+.step-label {
+  font-variant-caps: all-small-caps; letter-spacing: 0.04em; font-size: 15px; font-weight: 600;
+  color: var(--text-2); margin-bottom: 4px;
+}
+.step-title { font-size: 22px; font-weight: 600; line-height: 1.25; margin: 0 0 12px; }
+.step-body { display: grid; gap: 8px; }
+.step-text { color: var(--text-2); margin: 0; }
+.step-note { color: var(--text-2); font-size: 13px; margin: 8px 0 0; }
+.step-extra { margin-top: 16px; }
+.step-extra.fields { display: grid; gap: 12px; }
+.field { gap: 6px; }
+.field-label { color: var(--text-2); font-size: 13px; }
+.field-wrap { display: flex; align-items: center; gap: 4px; }
+.field-wrap input { flex: 1; }
+.now-line { font-size: 15px; font-weight: 500; color: var(--text-1); }
+.check-list { margin: 6px 0 0; padding-left: 20px; color: var(--text-1); display: grid; gap: 6px; }
+
+/* Calendar rows (E4): name, instruction, privacy line. */
+.where-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.where-list li {
+  padding: 10px 12px; background: var(--n-2); border-radius: var(--r-control);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.where-name { font-weight: 600; color: var(--text-1); }
+.where-how { color: var(--text-2); }
+.where-privacy { color: var(--text-3); font-size: 13px; }
+.paste-btn { justify-self: start; }
+
+/* C9: the line drawing of Spotify's developer page. */
+.schematic-box { background: var(--n-0); border-radius: var(--r-control); padding: 10px; margin-bottom: 12px; }
+.schematic { width: 100%; height: auto; display: block; font-family: inherit; }
+
+/* A value the person needs elsewhere (A7): exact text on one line,
+   scrolling sideways if long, and a Copy button. */
+.value-box {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--n-0); border: 1px solid var(--n-4); border-radius: var(--r-control);
+  padding: 4px 4px 4px 12px;
+}
+.value-text {
+  flex: 1; min-width: 0; white-space: nowrap; overflow-x: auto;
+  font: 13px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--text-1);
+}
+.value-box .btn-secondary { border-radius: 6px; padding: 4px 12px; }
+
+/* The result line: what the app just did or saw, in plain words. */
+.result {
+  display: flex; align-items: flex-start; gap: 8px;
+  margin-top: 16px; padding: 8px 12px;
+  background: var(--n-2); border-radius: var(--r-control);
+  font-size: 13px; color: var(--text-1);
+}
+.result-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: none; background: var(--text-3); }
+.tone-ok .result-dot { background: var(--ok); }
+.tone-bad .result-dot { background: var(--bad); }
+.tone-wait .result-dot { background: var(--orange); }
+.step-link { color: var(--text-2); font-size: 13px; margin: 12px 0 0; display: flex; align-items: center; gap: 4px; }
+.step-more { display: flex; flex-direction: column; align-items: flex-start; margin-top: 12px; }
+.step-more .btn-text { padding-left: 0; }
+.step-actions {
+  display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 20px;
+}
+.step-spacer { flex: 1; }
+.step-actions .btn-text { padding-left: 0; }
+.close-confirm {
+  display: flex; align-items: center; gap: 8px; margin: -4px 0 12px; padding: 8px 8px 8px 12px;
+  background: var(--n-2); border-radius: var(--r-control);
+}
+.close-confirm-text { flex: 1; font-weight: 500; }
+
+/* F3: picks. The chosen row: lighter fill, accent border, filled radio. */
+.pick-list { display: grid; gap: 8px; margin-top: 12px; }
+.pick {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left;
+  background: var(--n-0); border: 1px solid var(--n-4); border-radius: var(--r-control);
+  padding: 10px 12px; color: var(--text-1);
+}
+.pick:hover { border-color: var(--n-5); }
+.pick-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pick-name { font-weight: 500; }
+.pick-meta { color: var(--text-2); font-size: 13px; }
+.pick-radio { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--n-5); flex: none; }
+.pick.sel { background: var(--n-3); border-color: var(--text-1); }
+.pick.sel .pick-radio { border-color: var(--text-1); box-shadow: inset 0 0 0 3px var(--n-3); background: var(--text-1); }
+.accent-main .pick.sel, .accent-main .pick.sel .pick-radio { border-color: var(--orange); }
+.accent-main .pick.sel .pick-radio { background: var(--orange); }
+.accent-market .pick.sel, .accent-market .pick.sel .pick-radio { border-color: var(--yellow); }
+.accent-market .pick.sel .pick-radio { background: var(--yellow); }
+.accent-settings .pick.sel, .accent-settings .pick.sel .pick-radio { border-color: var(--teal); }
+.accent-settings .pick.sel .pick-radio { background: var(--teal); }
+
+/* The crop screen (1A.7): the board's shape, drag to move. */
+.crop-frame { border-radius: 10px; overflow: hidden; border: 1px solid var(--n-5); background: var(--n-0); }
+.crop-canvas { width: 100%; height: auto; display: block; cursor: grab; touch-action: none; aspect-ratio: 800 / 480; }
+.crop-canvas:active { cursor: grabbing; }
+.crop-zoom-row { flex-direction: row; align-items: center; gap: 12px; margin-top: 12px; }
+.crop-zoom { flex: 1; accent-color: var(--text-1); }
