@@ -10,18 +10,32 @@
 #   latest.yml                               what installed copies check
 # Installed copies find the new release by themselves (app-update.yml
 # inside the app names this repo) and install it silently on restart.
+#
+# A macOS runner (added 2026-12-18) does the same job for the Mac in the
+# same tag run: it tests on macOS, builds the zip for both Apple
+# silicon and Intel plus the dmg, and attaches them with latest-mac.yml,
+# the file Mac copies read through the same GitHub provider. The builds
+# are unsigned, same as the hand-built Mac zips before this job existed.
+#
+# A manual workflow_dispatch run exercises ONLY the macOS job (the
+# Windows job's steps assume a tag) and keeps everything it builds as
+# workflow run artifacts - a dispatch run never touches any Release.
 name: release
 
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write # create the release and upload its files
 
 jobs:
   windows:
+    # Tag pushes only: the version check and the release upload below
+    # are meaningless on a branch, so a manual dispatch skips this job.
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,3 +74,95 @@ jobs:
             dist/DeskHub-Companion-Setup-*.exe.blockmap
             dist/latest.yml
           fail_on_unmatched_files: true
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Same guard as the Windows job, on tag runs only: a dispatch run
+      # is checked out on a branch, where there is no tag to match.
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v="$(node -p "require('./package.json').version")"
+          if [ "v$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version $v" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: npm test
+
+      # Smoke check: the headless entry runs the same host + feed as the
+      # desktop app in plain Node. Start it on a scratch port, require
+      # its /state feed to answer, then stop it either way.
+      - name: Smoke-test the headless host
+        shell: bash
+        run: |
+          node src/headless.js --feed-port 8799 > smoke.log 2>&1 &
+          smoke_pid=$!
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8799/state > /dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          kill $smoke_pid 2>/dev/null || true
+          if [ -z "$ok" ]; then
+            echo "Headless host never answered on /state" >&2
+            cat smoke.log >&2
+            exit 1
+          fi
+          echo "Headless host answered on /state"
+
+      # dist:mac alone would build only the runner's own architecture;
+      # naming both arches gets the Intel and Apple silicon zips (and a
+      # dmg for each) in one pass. CSC_IDENTITY_AUTO_DISCOVERY=false
+      # keeps the build unsigned on purpose: there is no signing
+      # identity in CI, and the shipped Mac builds are unsigned.
+      - name: Build the Mac zip and dmg for both architectures
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --mac dmg zip --x64 --arm64 --publish never
+
+      # Print names, sizes and hashes so the run log itself records what
+      # was produced; the verification download is checked against these.
+      - name: List the Mac artifacts and their hashes
+        shell: bash
+        run: |
+          ls -la dist/
+          shasum -a 256 dist/DeskHub-Companion-*-mac-*.zip dist/DeskHub-Companion-*-mac-*.dmg dist/latest-mac.yml
+
+      - name: Attach Mac artifacts and latest-mac.yml to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/DeskHub-Companion-*-mac-*.zip
+            dist/DeskHub-Companion-*-mac-*.dmg
+            dist/latest-mac.yml
+          fail_on_unmatched_files: true
+
+      # Dispatch runs keep their output here instead, as run artifacts.
+      - name: Keep Mac artifacts on the run (dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: deskhub-companion-mac-${{ github.sha }}
+          path: |
+            dist/DeskHub-Companion-*-mac-*.zip
+            dist/DeskHub-Companion-*-mac-*.dmg
+            dist/latest-mac.yml
+          if-no-files-found: error
