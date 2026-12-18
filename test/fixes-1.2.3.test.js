@@ -440,6 +440,7 @@ test('item 4: the advertiser logs its interface choice and self-check verdict; m
   const file = new FileLog({ dir, name: 'discovery.log' });
   const browser = new EventEmitter(); browser.stop = () => {};
   const adv = new MdnsAdvertiser({
+    platform: 'linux', // the bonjour-service path, also when run on a Mac
     log: (m) => file.write(m),
     selfCheckMs: 30,
     interfaces: { eth0: [{ family: 'IPv4', address: '192.0.2.10', netmask: '255.255.255.0', internal: false }] },

@@ -248,6 +248,7 @@ test('mDNS self-check: visible announcement reads ok, invisible reads problem', 
   const fakeAdvertiser = (browser) => {
     const logs = [];
     const adv = new MdnsAdvertiser({
+      platform: 'linux', // the bonjour-service path, also when run on a Mac
       log: (m) => logs.push(m),
       selfCheckMs: 40,
       bonjour: () => ({
@@ -339,6 +340,7 @@ test('mDNS advertiser: published service announces only the picked interface add
   const service = { records: () => rawRecords.map((r) => ({ ...r })) };
   const browser = new EventEmitter(); browser.stop = () => {};
   const adv = new MdnsAdvertiser({
+    platform: 'linux',
     log: () => {},
     selfCheckMs: 20,
     interfaces: {
@@ -387,7 +389,7 @@ test('mDNS busy port: a responder that shares 5353 does not stop the advertiser'
   const blocker = await holdMdnsPort({ reuseAddr: true });
   if (!blocker) return; // cannot be simulated on this host
   const logs = [];
-  const adv = new MdnsAdvertiser({ log: (m) => logs.push(m), selfCheckMs: 300 });
+  const adv = new MdnsAdvertiser({ platform: 'linux', log: (m) => logs.push(m), selfCheckMs: 300 });
   try {
     assert.strictEqual(adv.start(8782, '1.4.2').ok, true);
     await new Promise((r) => setTimeout(r, 800));
@@ -404,7 +406,7 @@ test('mDNS busy port: an exclusive holder of 5353 degrades discovery, never kill
   const blocker = await holdMdnsPort({});
   if (!blocker) return; // cannot be simulated on this host
   const logs = [];
-  const adv = new MdnsAdvertiser({ log: (m) => logs.push(m), selfCheckMs: 300 });
+  const adv = new MdnsAdvertiser({ platform: 'linux', log: (m) => logs.push(m), selfCheckMs: 300 });
   try {
     assert.doesNotThrow(() => adv.start(8782, '1.4.2'));
     // Reaching the end of this wait is the point: see the note above.

@@ -15,12 +15,13 @@
 //   TXT records:   app=deskhub-companion, role=host,
 //                  version=<app version>, path=/state
 //
-// Publishing uses the bonjour-service package: pure JavaScript, its own
-// multicast responder, no native code and no dependence on a system
-// Avahi/Bonjour daemon — which is why the same code works in Electron
-// and in the plain-Node headless entry, on all three OSes.
+// On Windows and Linux, publishing uses the bonjour-service package:
+// pure JavaScript, its own multicast responder, no native code and no
+// dependence on a system Avahi/Bonjour daemon. On macOS the system's
+// own responder does the announcing (lesson 5). Both work the same in
+// Electron and in the plain-Node headless entry.
 //
-// Four field lessons are baked in below (1 and 2 since v1.2.2):
+// Five field lessons are baked in below (1 and 2 since v1.2.2):
 //
 // 1. PIN THE INTERFACE. bonjour-service hands its options to
 //    multicast-dns, which joins the multicast group on every interface
@@ -66,12 +67,27 @@
 //    'error' event handled, and a lost bind degrades discovery to
 //    'problem' instead of killing the app.
 //
+// 5. ON macOS, ASK THE OWNER (v1.4.3). Surviving the lost bind
+//    (lesson 4) did not make the app audible: a board in the same room
+//    never heard a Mac running 1.4.2. mDNSResponder answers for the
+//    whole Mac on port 5353, so there the app does not run a responder
+//    of its own. It registers the service with mDNSResponder through
+//    dns-sd, the command-line client every Mac ships with:
+//      dns-sd -R <Name> <Type> <Domain> <Port> [<TXT>...]
+//    The registration lasts exactly as long as that process does, so
+//    the process IS the announcement: killing it withdraws the
+//    service. The pins of lessons 1 and 3 are not needed on this path:
+//    mDNSResponder announces on each network with that network's own
+//    addresses. If dns-sd cannot register at all, the bonjour-service
+//    path is tried as a last resort.
+//
 // Failure here must never take the app down: a network with multicast
 // filtered, or a missing package, just means the board keeps waiting.
 // Every entry point reports { ok, error } instead of throwing.
 // ---------------------------------------------------------------------------
 
 const os = require('os');
+const childProcess = require('child_process');
 
 const SERVICE_TYPE = 'deskhub';
 const SERVICE_NAME = 'DeskHub Companion';
@@ -81,6 +97,13 @@ const SERVICE_NAME = 'DeskHub Companion';
 // normally settles in 1–3 s; 6 s leaves room for a busy network
 // without making the user stare at a wrong "WAITING" for long.
 const SELF_CHECK_MS = 6000;
+
+// macOS's Bonjour client. The full path, because an app opened from the
+// Finder does not get the PATH a terminal has.
+const DNS_SD = '/usr/bin/dns-sd';
+
+// How long a replaced registration gets to exit before it is forced.
+const RETIRE_MS = 1000;
 
 // The exact service definition publish() is called with. Kept pure and
 // separate so tests (and the firmware notes) can pin the contract
@@ -97,6 +120,14 @@ function serviceDefinition({ port, version }) {
       path: '/state',
     },
   };
+}
+
+// Pure: the dns-sd arguments that register that same definition, so the
+// two paths cannot drift apart.
+function nativeRegisterArgs({ port, version }) {
+  const def = serviceDefinition({ port, version });
+  return ['-R', def.name, `_${def.type}._tcp`, 'local', String(def.port),
+    ...Object.entries(def.txt).map(([k, v]) => `${k}=${v}`)];
 }
 
 // --- Choosing the LAN interface -------------------------------------------
@@ -220,13 +251,16 @@ function isOwnAnnouncement(svc, { port, address }) {
 }
 
 class MdnsAdvertiser {
-  // opts: { log, bonjour, interfaces, selfCheckMs, onDiscovery }
+  // opts: { log, bonjour, interfaces, selfCheckMs, onDiscovery,
+  //         platform, spawn }
   //   bonjour     injectable factory returning a bonjour-service
   //               instance; tests pass a fake, the app passes nothing
   //               and gets the real package (required lazily, so
   //               merely loading this module never fails on a machine
   //               without it).
   //   interfaces  injectable networkInterfaces() table (tests).
+  //   platform    process.platform, or a test's choice.
+  //   spawn       child_process.spawn, or a test's fake (macOS path).
   //   onDiscovery called whenever the discovery status changes, so
   //               the window can repaint without polling.
   constructor(opts = {}) {
@@ -235,11 +269,25 @@ class MdnsAdvertiser {
     this._interfaces = opts.interfaces || null;
     this._selfCheckMs = opts.selfCheckMs != null ? opts.selfCheckMs : SELF_CHECK_MS;
     this._onDiscovery = opts.onDiscovery || null;
+    this._platform = opts.platform || process.platform;
+    this._spawn = opts.spawn || childProcess.spawn;
     this._instance = null;
     this._service = null;
     this._browser = null;
     this._checkInstance = null;
     this._checkTimer = null;
+    // macOS path: the current registration ({ port, version, child,
+    // name }), the replaced one still exiting, and every dns-sd process
+    // alive right now.
+    this._native = null;
+    this._retiring = null;
+    this._nativeCheck = null;
+    this._kids = new Set();
+    this._killKids = () => {
+      for (const kid of this._kids) {
+        try { kid.kill(); } catch { /* already gone */ }
+      }
+    };
     this.advertisedPort = null;
     this.interfaceAddress = null;
     this.interfaceName = null;
@@ -323,8 +371,15 @@ class MdnsAdvertiser {
   // Publish (or re-publish, when the port changed) the service, then
   // check that the announcement is actually visible on the network.
   start(port, version) {
+    this.stop();
+    if (this._platform === 'darwin') return this._startNative(port, version);
+    return this._startBonjour(port, version);
+  }
+
+  // afterNativeFailure: this is the macOS last resort. The status then
+  // stays 'problem' until the self-check has really seen something.
+  _startBonjour(port, version, { afterNativeFailure = false } = {}) {
     try {
-      this.stop();
       this._instance = this._newInstance();
       const def = serviceDefinition({ port, version });
       this._service = this._instance.publish(def);
@@ -332,7 +387,7 @@ class MdnsAdvertiser {
       this.advertisedPort = port;
       const via = this.interfaceAddress ? ` via ${this.interfaceAddress}` : '';
       this.log(`[discovery] advertising _${SERVICE_TYPE}._tcp "${SERVICE_NAME}" on port ${port}${via}`);
-      this._runSelfCheck(port);
+      this._runSelfCheck(port, { announceChecking: !afterNativeFailure });
       return { ok: true };
     } catch (err) {
       this._instance = null;
@@ -341,6 +396,181 @@ class MdnsAdvertiser {
       this._setDiscovery('problem', `could not advertise: ${err.message}`);
       this.log(`[discovery] could not advertise: ${err.message}`);
       return { ok: false, error: err.message };
+    }
+  }
+
+  // --- macOS: announce through mDNSResponder (header lesson 5) -------------
+
+  // Run dns-sd, hand each output line to onLine, and call onEnd(reason)
+  // once when the process is over or never started. While any dns-sd
+  // runs, a process 'exit' hook is armed as the backstop for exits that
+  // skip stop(): an orphan would keep announcing an app that is gone.
+  _spawnDnsSd(args, onLine, onEnd) {
+    const child = this._spawn(DNS_SD, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (!this._kids.size) process.on('exit', this._killKids);
+    this._kids.add(child);
+    let over = false;
+    const end = (reason) => {
+      if (over) return;
+      over = true;
+      this._kids.delete(child);
+      if (!this._kids.size) process.removeListener('exit', this._killKids);
+      onEnd(reason);
+    };
+    child.on('error', (err) => end(`could not run dns-sd: ${err.message}`));
+    child.on('exit', (code, signal) => end(`dns-sd stopped (${signal || `exit code ${code}`})`));
+    const lines = (stream, handle) => {
+      if (!stream) return;
+      let rest = '';
+      stream.on('data', (chunk) => {
+        const parts = (rest + chunk).split('\n');
+        rest = parts.pop();
+        parts.forEach(handle);
+      });
+    };
+    lines(child.stdout, onLine);
+    lines(child.stderr, (line) => { if (line.trim()) this.log(`[discovery] dns-sd: ${line.trim()}`); });
+    return child;
+  }
+
+  _startNative(port, version) {
+    const run = { port, version, child: null, name: null };
+    this._native = run;
+    this.advertisedPort = port;
+    this._setDiscovery('checking', '');
+    let result = { ok: true };
+    const launch = () => {
+      if (this._native !== run) return; // stopped or replaced meanwhile
+      this.log(`[discovery] announcing _${SERVICE_TYPE}._tcp "${SERVICE_NAME}" on port ${port} through macOS (dns-sd)`);
+      this._armNativeTimeout(run);
+      try {
+        run.child = this._spawnDnsSd(nativeRegisterArgs({ port, version }),
+          (line) => this._onRegisterLine(run, line),
+          (reason) => this._nativeFailed(run, reason));
+      } catch (err) {
+        result = this._nativeFailed(run, `could not run dns-sd: ${err.message}`);
+      }
+    };
+    // A replaced registration must be gone first: while mDNSResponder
+    // still holds the old one, it would rename ours to "... (2)".
+    const old = this._retiring;
+    if (old && this._kids.has(old)) {
+      const force = setTimeout(() => { try { old.kill('SIGKILL'); } catch { /* gone */ } }, RETIRE_MS);
+      if (force.unref) force.unref();
+      old.once('exit', () => { clearTimeout(force); launch(); });
+    } else {
+      launch();
+    }
+    return result;
+  }
+
+  // dns-sd reports each change to the registration as one line:
+  //   <time>  Got a reply for service <Name>._deskhub._tcp.local.: <what>
+  // <Name> can differ from ours: when another copy on the network holds
+  // the name, mDNSResponder picks "DeskHub Companion (2)".
+  _onRegisterLine(run, line) {
+    if (this._native !== run) return;
+    const m = /Got a reply for service (.+)\._deskhub\._tcp\S*: (.+?)\s*$/.exec(line);
+    if (!m) return;
+    if (/^Name now registered/.test(m[2])) {
+      run.name = m[1];
+      this.log(`[discovery] macOS registered "${run.name}"`);
+      this._runNativeCheck(run);
+    } else if (/^Name registration removed/.test(m[2])) {
+      // dns-sd is still running and may be given a new name.
+      this._endNativeCheck();
+      this.log('[discovery] macOS withdrew the registration');
+      this._setDiscovery('problem', 'macOS withdrew the announcement');
+    } else {
+      this._nativeFailed(run, `macOS refused the registration: ${m[2]}`);
+    }
+  }
+
+  // The registration is over without stop() asking for it. Say so, and
+  // if it never got registered at all, try the bonjour-service path.
+  _nativeFailed(run, reason) {
+    if (this._native !== run) return { ok: true }; // stop() did this
+    this._stopNative();
+    this.advertisedPort = null;
+    this.log(`[discovery] macOS announcement failed: ${reason}`);
+    this._setDiscovery('problem', `macOS announcement failed: ${reason}`);
+    if (run.name) return { ok: false, error: reason };
+    this.log('[discovery] falling back to the built-in responder');
+    return this._startBonjour(run.port, run.version, { afterNativeFailure: true });
+  }
+
+  _stopNative() {
+    this._endNativeCheck();
+    if (this._native && this._native.child) this._retiring = this._native.child;
+    this._native = null;
+    this._killKids();
+  }
+
+  // The macOS self-check asks mDNSResponder from separate dns-sd
+  // processes, the way any other app on the Mac would: browse for the
+  // type, find the registered name, resolve it, and compare port and
+  // TXT. (A browse of our own cannot listen here: port 5353 is taken.)
+  // It proves that the system responder is announcing us on a real
+  // network; whether a board hears it, only the board can tell.
+  _runNativeCheck(run) {
+    this._endNativeCheck();
+    this._setDiscovery('checking', '');
+    this._armNativeTimeout(run);
+    const check = { kids: [] };
+    this._nativeCheck = check;
+    const live = () => this._nativeCheck === check;
+    const look = (args, onLine) => {
+      if (!live()) return;
+      const broken = (reason) => {
+        if (!live()) return;
+        this._endNativeCheck();
+        this.log(`[discovery] self-check could not run: ${reason}`);
+        this._setDiscovery('problem', `self-check could not run: ${reason}`);
+      };
+      try {
+        check.kids.push(this._spawnDnsSd(args, (line) => { if (live()) onLine(line); }, broken));
+      } catch (err) { broken(err.message); }
+    };
+    const type = `_${SERVICE_TYPE}._tcp`;
+    let resolving = false;
+    let portSeen = false;
+    look(['-B', type, 'local'], (line) => {
+      // <time>  Add <flags> <interface> <domain> <type> <Name>
+      const m = /\sAdd\s+\S+\s+(-?\d+)\s+\S+\s+\S+\s+(.+?)\s*$/.exec(line);
+      // Interface 1 is the Mac's loopback: nobody else is on it.
+      if (resolving || !m || Number(m[1]) <= 1 || m[2] !== run.name) return;
+      resolving = true;
+      look(['-L', run.name, type, 'local'], (found) => {
+        // "... can be reached at <host>:<port> (interface <n>)", then
+        // the TXT record on the next line.
+        const at = /can be reached at \S+:(\d+) \(interface/.exec(found);
+        if (at) { portSeen = Number(at[1]) === run.port; return; }
+        if (!portSeen || !found.split(' ').includes('app=deskhub-companion')) return;
+        this._endNativeCheck();
+        this.log('[discovery] self-check ok: macOS is announcing this app on the network');
+        this._setDiscovery('ok', 'announced by macOS on this network');
+      });
+    });
+  }
+
+  _armNativeTimeout(run) {
+    if (this._checkTimer) clearTimeout(this._checkTimer);
+    this._checkTimer = setTimeout(() => {
+      if (this._native !== run) return;
+      this._endNativeCheck();
+      const secs = Math.round(this._selfCheckMs / 1000);
+      this.log(`[discovery] self-check FAILED: own _${SERVICE_TYPE}._tcp announcement not visible after ${secs}s — the board cannot find this app`);
+      this._setDiscovery('problem', `own announcement not visible on this network after ${secs}s`);
+    }, this._selfCheckMs);
+    if (this._checkTimer.unref) this._checkTimer.unref();
+  }
+
+  _endNativeCheck() {
+    if (this._checkTimer) { clearTimeout(this._checkTimer); this._checkTimer = null; }
+    const check = this._nativeCheck;
+    this._nativeCheck = null;
+    for (const kid of (check && check.kids) || []) {
+      try { kid.kill(); } catch { /* already gone */ }
     }
   }
 
@@ -375,8 +605,8 @@ class MdnsAdvertiser {
   // our announcement proves it reached the network; not seeing it in
   // the window means the board won't see it either, and that is
   // said out loud.
-  _runSelfCheck(port) {
-    this._setDiscovery('checking', '');
+  _runSelfCheck(port, { announceChecking = true } = {}) {
+    if (announceChecking) this._setDiscovery('checking', '');
     let settled = false;
     const settle = (status, detail, logLine) => {
       if (settled) return;
@@ -436,6 +666,7 @@ class MdnsAdvertiser {
   }
 
   stop() {
+    this._stopNative();
     if (this._checkTimer) { clearTimeout(this._checkTimer); this._checkTimer = null; }
     if (this._browser && typeof this._browser.stop === 'function') {
       try { this._browser.stop(); } catch { /* already gone */ }
@@ -539,6 +770,7 @@ module.exports = {
   SERVICE_NAME,
   SELF_CHECK_MS,
   serviceDefinition,
+  nativeRegisterArgs,
   pickLanInterface,
   pinAddressRecords,
   isOwnAnnouncement,
