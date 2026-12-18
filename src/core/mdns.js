@@ -20,7 +20,7 @@
 // Avahi/Bonjour daemon — which is why the same code works in Electron
 // and in the plain-Node headless entry, on all three OSes.
 //
-// Two field lessons are baked in below (v1.2.2):
+// Four field lessons are baked in below (1 and 2 since v1.2.2):
 //
 // 1. PIN THE INTERFACE. bonjour-service hands its options to
 //    multicast-dns, which joins the multicast group on every interface
@@ -42,6 +42,29 @@
 //    the window shows it ("Discovery problem — …"). multicast-dns
 //    'warning' events and bonjour-service's error callback are also
 //    routed to the app log instead of being dropped.
+//
+// 3. PIN THE ADVERTISED ADDRESSES. The `interface` option pins only
+//    the multicast socket. bonjour-service's Service.records() builds
+//    the announcement's A/AAAA records by enumerating
+//    os.networkInterfaces() itself, so on a machine with extra
+//    adapters the announcement carries EVERY address - including a
+//    Docker bridge gateway (172.18.0.1 on a Docker host) that nothing on
+//    the LAN can route to. A board that latches onto that address
+//    wedges retrying a dead endpoint while the app's log claims it
+//    advertised the LAN address (the 2026-12-18 board OTA proof only
+//    passed with a shim hiding the extra interfaces). So after
+//    publishing, the advertiser rewrites the service's records()
+//    result through pinAddressRecords: only the picked interface's
+//    own addresses are announced. See _pinServiceAddresses.
+//
+// 4. PORT 5353 IS NOT OURS (v1.4.2). On macOS the OS responder
+//    (mDNSResponder) owns it, so the socket is opened with address
+//    reuse. The bind can still be lost, and multicast-dns reports
+//    that as an 'error' event, which kills the process when nobody
+//    listens (the 1.4.1 launch crash on a real Mac: "bind EADDRINUSE
+//    <lan-ip>:5353"). So every instance made here has its mdns
+//    'error' event handled, and a lost bind degrades discovery to
+//    'problem' instead of killing the app.
 //
 // Failure here must never take the app down: a network with multicast
 // filtered, or a missing package, just means the board keeps waiting.
@@ -155,6 +178,32 @@ function pickLanInterface(interfaces) {
     : { name: candidates[0].name, address: candidates[0].address };
 }
 
+// --- Pinning the advertised addresses -------------------------------------
+//
+// Pure: filter a bonjour-service records() result down to the picked
+// interface's own addresses. A records survive only when they carry
+// the picked IPv4 address; AAAA records only when the address belongs
+// to the picked interface (matched by interface name) in the
+// interfaces table; every other record (PTR, SRV, TXT) passes through
+// untouched. With no picked interface the list is returned unchanged:
+// the OS default was already the fallback, and there is nothing
+// better to pin to.
+function pinAddressRecords(records, picked, interfaces) {
+  if (!picked || !picked.address || !Array.isArray(records)) return records;
+  const v6 = new Set();
+  for (const a of (interfaces && interfaces[picked.name]) || []) {
+    if (a && (a.family === 'IPv6' || a.family === 6) && a.address) {
+      v6.add(String(a.address).toLowerCase());
+    }
+  }
+  return records.filter((r) => {
+    if (!r) return false;
+    if (r.type === 'A') return r.data === picked.address;
+    if (r.type === 'AAAA') return v6.has(String(r.data).toLowerCase());
+    return true;
+  });
+}
+
 // Does a browsed service sighting look like THIS app's announcement?
 // Name + port + the TXT marker pin it; when the sighting carries the
 // addresses it was announced on and we pinned an interface, our own
@@ -193,6 +242,7 @@ class MdnsAdvertiser {
     this._checkTimer = null;
     this.advertisedPort = null;
     this.interfaceAddress = null;
+    this.interfaceName = null;
     // Discovery self-check state: 'idle' (not started), 'checking',
     // 'ok' (own announcement seen on the network), 'problem' (not
     // seen in the window — the board can't find this app either).
@@ -217,6 +267,7 @@ class MdnsAdvertiser {
   _pickInterface() {
     const picked = pickLanInterface(this._interfaces || os.networkInterfaces());
     this.interfaceAddress = picked ? picked.address : null;
+    this.interfaceName = picked ? picked.name : null;
     if (picked) {
       this.log(`[discovery] interface chosen: ${picked.name} (${picked.address})`);
     } else {
@@ -239,9 +290,9 @@ class MdnsAdvertiser {
       this.log(`[discovery] publish error: ${err && err.message ? err.message : err}`);
     };
     const instance = picked
-      ? new Bonjour({ interface: picked.address }, onError)
-      : new Bonjour({}, onError);
-    this._logWarnings(instance);
+      ? new Bonjour({ interface: picked.address, reuseAddr: true }, onError)
+      : new Bonjour({ reuseAddr: true }, onError);
+    this._logWarnings(instance, { degrade: true });
     return instance;
   }
 
@@ -249,11 +300,22 @@ class MdnsAdvertiser {
   // the responder instance (bonjour-service keeps it at
   // instance.server.mdns). Nothing upstream listens for them, so
   // without this they vanish — attach a logging listener.
-  _logWarnings(instance) {
+  //
+  // A failed bind arrives as an 'error' event instead, and an 'error'
+  // nobody listens for is thrown (header lesson 4). It is logged here
+  // and, with { degrade: true } (the advertiser's own instance), also
+  // turns the discovery status to 'problem'. The self-check's instance
+  // only logs: its settle logic owns the status. Never throws.
+  _logWarnings(instance, { degrade = false } = {}) {
     const mdns = instance && instance.server && instance.server.mdns;
     if (mdns && typeof mdns.on === 'function') {
       mdns.on('warning', (err) => {
         this.log(`[discovery] mdns warning: ${err && err.message ? err.message : err}`);
+      });
+      mdns.on('error', (err) => {
+        const msg = err && err.message ? err.message : String(err);
+        try { this.log(`[discovery] mdns error: ${msg}`); } catch { /* a log must never break discovery */ }
+        if (degrade) this._setDiscovery('problem', `could not use the discovery port: ${msg}`);
       });
     }
   }
@@ -266,6 +328,7 @@ class MdnsAdvertiser {
       this._instance = this._newInstance();
       const def = serviceDefinition({ port, version });
       this._service = this._instance.publish(def);
+      this._pinServiceAddresses();
       this.advertisedPort = port;
       const via = this.interfaceAddress ? ` via ${this.interfaceAddress}` : '';
       this.log(`[discovery] advertising _${SERVICE_TYPE}._tcp "${SERVICE_NAME}" on port ${port}${via}`);
@@ -281,10 +344,28 @@ class MdnsAdvertiser {
     }
   }
 
+  // Rewrite the published service's records() so the announcement
+  // carries only the picked interface's addresses (header lesson 3).
+  // bonjour-service computes the announcement packet from records()
+  // after its probe - and the goodbye packet from records() again at
+  // teardown - so wrapping the method here, synchronously after
+  // publish(), covers both. A service without a records() method (a
+  // test fake) is left alone.
+  _pinServiceAddresses() {
+    const svc = this._service;
+    if (!svc || typeof svc.records !== 'function' || !this.interfaceAddress) return;
+    const original = svc.records.bind(svc);
+    const picked = { name: this.interfaceName, address: this.interfaceAddress };
+    svc.records = () => pinAddressRecords(
+      original(), picked, this._interfaces || os.networkInterfaces());
+    this.log('[discovery] advertised addresses pinned to '
+      + this.interfaceAddress + ' (' + (this.interfaceName || 'interface unknown') + ')');
+  }
+
   // Browse for our own service and judge what comes back. The browse
   // runs on its OWN responder instance, not the advertiser's: a
   // socket bound to one interface address does not reliably receive
-  // its own multicast back (bench-proved on blackBox with this code:
+  // its own multicast back (bench-proved on a Docker host with this code:
   // the advertiser's own browser heard nothing in 6 s while an
   // independent browse resolved the service at once). A second
   // instance is a listener in the same position as any other device
@@ -347,7 +428,7 @@ class MdnsAdvertiser {
     if (this._factory) return this._instance.find({ type: SERVICE_TYPE });
     // eslint-disable-next-line global-require
     const { Bonjour } = require('bonjour-service');
-    this._checkInstance = new Bonjour({}, (err) => {
+    this._checkInstance = new Bonjour({ reuseAddr: true }, (err) => {
       this.log(`[discovery] self-check error: ${err && err.message ? err.message : err}`);
     });
     this._logWarnings(this._checkInstance);
@@ -371,6 +452,7 @@ class MdnsAdvertiser {
     this._service = null;
     this.advertisedPort = null;
     this.interfaceAddress = null;
+    this.interfaceName = null;
     this._discovery = { status: 'idle', detail: '' };
   }
 }
@@ -419,10 +501,21 @@ function hostsFromServices(services, { ownPort, ownAddresses = [] } = {}) {
 function browseHosts({ ms = 4000, ownPort, ownAddresses, bonjour } = {}) {
   return new Promise((resolve) => {
     let instance; let browser;
+    let mdnsError = '';
     const found = [];
     try {
-      // eslint-disable-next-line global-require
-      instance = bonjour ? bonjour() : new (require('bonjour-service').Bonjour)();
+      if (bonjour) {
+        instance = bonjour();
+      } else {
+        // eslint-disable-next-line global-require
+        const { Bonjour } = require('bonjour-service');
+        instance = new Bonjour({ reuseAddr: true });
+        // A lost bind is an 'error' event (header lesson 4): keep the
+        // first one, to say why when the browse finds nothing.
+        instance.server.mdns.on('error', (err) => {
+          if (!mdnsError) mdnsError = `could not search this network: ${err && err.message ? err.message : err}`;
+        });
+      }
       browser = instance.find({ type: SERVICE_TYPE });
       browser.on('up', (svc) => found.push(svc));
     } catch (err) {
@@ -433,7 +526,8 @@ function browseHosts({ ms = 4000, ownPort, ownAddresses, bonjour } = {}) {
     setTimeout(() => {
       try { browser.stop(); } catch { /* gone */ }
       try { instance.destroy(); } catch { /* gone */ }
-      resolve({ hosts: hostsFromServices(found, { ownPort, ownAddresses }), error: '' });
+      const hosts = hostsFromServices(found, { ownPort, ownAddresses });
+      resolve({ hosts, error: hosts.length ? '' : mdnsError });
     }, ms);
   });
 }
@@ -446,6 +540,7 @@ module.exports = {
   SELF_CHECK_MS,
   serviceDefinition,
   pickLanInterface,
+  pinAddressRecords,
   isOwnAnnouncement,
   MdnsAdvertiser,
 };

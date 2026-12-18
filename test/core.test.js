@@ -284,6 +284,139 @@ test('mDNS self-check: visible announcement reads ok, invisible reads problem', 
   unseen.adv.stop();
 });
 
+test('mDNS advertised addresses: pinned to the picked interface only', () => {
+  const { pinAddressRecords } = require('../src/core/mdns');
+  // A Docker-host-shaped announcement before the pin: the LAN address
+  // plus a Docker bridge gateway and a Tailscale address, and IPv6
+  // addresses from two different interfaces. This is the record set
+  // that wedged board #1 on 172.18.0.1 during the 2026-12-18 OTA
+  // proof: the board took the bridge address and retried a dead
+  // endpoint while the app claimed it advertised the LAN address.
+  const host = 'own-pc.local';
+  const records = [
+    { name: '_deskhub._tcp.local', type: 'PTR', data: 'DeskHub Companion._deskhub._tcp.local' },
+    { name: 'DeskHub Companion._deskhub._tcp.local', type: 'SRV', data: { port: 8782, target: host } },
+    { name: 'DeskHub Companion._deskhub._tcp.local', type: 'TXT', data: { app: 'deskhub-companion' } },
+    { name: host, type: 'A', data: '10.0.0.5' },
+    { name: host, type: 'A', data: '172.18.0.1' },
+    { name: host, type: 'A', data: '100.101.12.34' },
+    { name: host, type: 'AAAA', data: 'fe80::1111' },
+    { name: host, type: 'AAAA', data: 'fd00::2222' },
+  ];
+  const interfaces = {
+    Ethernet: [
+      { address: '10.0.0.5', family: 'IPv4', internal: false },
+      { address: 'fe80::1111', family: 'IPv6', internal: false },
+    ],
+    docker0: [
+      { address: '172.18.0.1', family: 'IPv4', internal: false },
+      { address: 'fd00::2222', family: 'IPv6', internal: false },
+    ],
+    tailscale0: [{ address: '100.101.12.34', family: 'IPv4', internal: false }],
+  };
+  const pinned = pinAddressRecords(records, { name: 'Ethernet', address: '10.0.0.5' }, interfaces);
+  assert.deepStrictEqual(pinned.filter((r) => r.type === 'A').map((r) => r.data), ['10.0.0.5']);
+  assert.deepStrictEqual(pinned.filter((r) => r.type === 'AAAA').map((r) => r.data), ['fe80::1111']);
+  // Non-address records pass through untouched.
+  assert.strictEqual(pinned.filter((r) => r.type !== 'A' && r.type !== 'AAAA').length, 3);
+  // No picked interface: the list is returned as-is (same reference).
+  assert.strictEqual(pinAddressRecords(records, null, interfaces), records);
+  assert.strictEqual(pinAddressRecords(records, { name: 'Ethernet', address: null }, interfaces), records);
+});
+
+test('mDNS advertiser: published service announces only the picked interface address', () => {
+  const { EventEmitter } = require('node:events');
+  const { MdnsAdvertiser } = require('../src/core/mdns');
+  // The fake service mimics bonjour-service: records() enumerates
+  // every interface on the host. The advertiser must pin what the
+  // service will announce down to the picked LAN address alone.
+  const rawRecords = [
+    { name: 'host.local', type: 'A', data: '10.0.0.5' },
+    { name: 'host.local', type: 'A', data: '172.18.0.1' },
+    { name: 'host.local', type: 'A', data: '100.101.12.34' },
+    { name: '_deskhub._tcp.local', type: 'PTR', data: 'DeskHub Companion._deskhub._tcp.local' },
+  ];
+  const service = { records: () => rawRecords.map((r) => ({ ...r })) };
+  const browser = new EventEmitter(); browser.stop = () => {};
+  const adv = new MdnsAdvertiser({
+    log: () => {},
+    selfCheckMs: 20,
+    interfaces: {
+      docker0: [{ address: '172.18.0.1', netmask: '255.255.0.0', family: 'IPv4', internal: false }],
+      Ethernet: [{ address: '10.0.0.5', netmask: '255.255.255.0', family: 'IPv4', internal: false, gateway: '10.0.0.1' }],
+      tailscale0: [{ address: '100.101.12.34', netmask: '255.255.255.255', family: 'IPv4', internal: false }],
+    },
+    bonjour: () => ({
+      publish: () => service,
+      destroy: () => {},
+      find: () => browser,
+    }),
+  });
+  adv.start(8782, '1.4.1');
+  const announced = service.records();
+  assert.deepStrictEqual(announced.filter((r) => r.type === 'A').map((r) => r.data), ['10.0.0.5']);
+  adv.stop();
+});
+
+// --- A busy port 5353 (v1.4.2) ---
+// These two use the REAL bonjour-service against a real socket already
+// holding port 5353 on the LAN address, as the OS responder does on
+// macOS. v1.4.1 died there: the failed bind came back as an 'error'
+// event nobody listened for. An uncaught exception fails this whole
+// file under node --test, so simply surviving is itself an assertion.
+
+// Hold 5353 on the LAN address. Resolves null when this host cannot
+// simulate it (no LAN address, or the bind is refused).
+async function holdMdnsPort(socketOpts) {
+  const dgram = require('node:dgram');
+  const { pickLanInterface } = require('../src/core/mdns');
+  const picked = pickLanInterface(os.networkInterfaces());
+  if (!picked) return null;
+  const socket = dgram.createSocket({ type: 'udp4', ...socketOpts });
+  const bound = await new Promise((resolve) => {
+    socket.once('error', () => resolve(false));
+    socket.bind(5353, picked.address, () => resolve(true));
+  });
+  if (bound) return socket;
+  try { socket.close(); } catch { /* never opened */ }
+  return null;
+}
+
+test('mDNS busy port: a responder that shares 5353 does not stop the advertiser', async () => {
+  const { MdnsAdvertiser } = require('../src/core/mdns');
+  const blocker = await holdMdnsPort({ reuseAddr: true });
+  if (!blocker) return; // cannot be simulated on this host
+  const logs = [];
+  const adv = new MdnsAdvertiser({ log: (m) => logs.push(m), selfCheckMs: 300 });
+  try {
+    assert.strictEqual(adv.start(8782, '1.4.2').ok, true);
+    await new Promise((r) => setTimeout(r, 800));
+    assert.deepStrictEqual(logs.filter((l) => l.includes('mdns error')), []);
+    assert.strictEqual(adv.advertisedPort, 8782, 'still running');
+  } finally {
+    adv.stop();
+    blocker.close();
+  }
+});
+
+test('mDNS busy port: an exclusive holder of 5353 degrades discovery, never kills the app', async () => {
+  const { MdnsAdvertiser } = require('../src/core/mdns');
+  const blocker = await holdMdnsPort({});
+  if (!blocker) return; // cannot be simulated on this host
+  const logs = [];
+  const adv = new MdnsAdvertiser({ log: (m) => logs.push(m), selfCheckMs: 300 });
+  try {
+    assert.doesNotThrow(() => adv.start(8782, '1.4.2'));
+    // Reaching the end of this wait is the point: see the note above.
+    await new Promise((r) => setTimeout(r, 800));
+    assert.strictEqual(adv.discoveryStatus().status, 'problem');
+    assert.ok(logs.some((l) => l.includes('[discovery] mdns error:')), 'the lost bind is logged');
+  } finally {
+    adv.stop();
+    blocker.close();
+  }
+});
+
 test('updater state machine (v1.4.0): baked source, downloaded via a fake backend, silent install', async () => {
   const { EventEmitter } = require('node:events');
   const { Updater } = require('../src/updater');
