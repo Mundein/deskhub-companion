@@ -76,7 +76,8 @@
 //      dns-sd -R <Name> <Type> <Domain> <Port> [<TXT>...]
 //    The registration lasts exactly as long as that process does, so
 //    the process IS the announcement: killing it withdraws the
-//    service. The pins of lessons 1 and 3 are not needed on this path:
+//    service, and it must never outlive the app (see DNS_SD_KEEPER).
+//    Looking for other hosts goes through dns-sd too (browseHosts). The pins of lessons 1 and 3 are not needed on this path:
 //    mDNSResponder announces on each network with that network's own
 //    addresses. If dns-sd cannot register at all, the bonjour-service
 //    path is tried as a last resort.
@@ -101,6 +102,31 @@ const SELF_CHECK_MS = 6000;
 // macOS's Bonjour client. The full path, because an app opened from the
 // Finder does not get the PATH a terminal has.
 const DNS_SD = '/usr/bin/dns-sd';
+
+// Every dns-sd runs under this small shell script, which ties its life
+// to the app's. A force-quit app gets no chance to clean up, but the
+// system closes its pipes whatever way it dies. So the script holds the
+// reading end of a pipe nobody ever writes to: when that read ends, the
+// app is gone, and dns-sd is killed. The script otherwise behaves like
+// the command it runs: a TERM is passed on, it ends only after dns-sd
+// has ended, and it reports the same exit code.
+const DNS_SD_KEEPER = `
+trap 'stop=1; [ -n "$kid" ] && kill "$kid"' TERM INT HUP
+exec 3<&0
+"$@" </dev/null 3<&- &
+kid=$!
+exec 2>/dev/null
+[ -n "$stop" ] && kill "$kid"
+( read -r _ <&3; kill "$kid" ) >/dev/null &
+watch=$!
+exec 3<&- </dev/null
+while kill -0 "$kid"; do wait "$kid"; code=$?; done
+kill "$watch"
+exit "$code"
+`;
+
+// The most names one search looks up: each takes two processes.
+const MAX_LOOKUPS = 16;
 
 // How long a replaced registration gets to exit before it is forced.
 const RETIRE_MS = 1000;
@@ -250,6 +276,96 @@ function isOwnAnnouncement(svc, { port, address }) {
   return true;
 }
 
+// --- dns-sd: running it and reading it (macOS) ------------------------------
+
+// Runs dns-sd processes and knows which are alive.
+class DnsSd {
+  constructor({ spawn, log } = {}) {
+    this._spawn = spawn || childProcess.spawn;
+    this._log = log || (() => {});
+    this.kids = new Set();
+    this.killAll = () => {
+      for (const kid of this.kids) {
+        try { kid.kill(); } catch { /* already gone */ }
+      }
+    };
+  }
+
+  // Run dns-sd, hand each output line to onLine, and call onEnd(reason)
+  // once when the process is over or never started. The process 'exit'
+  // hook covers exits that skip stop(); DNS_SD_KEEPER covers the rest.
+  run(args, onLine, onEnd) {
+    const child = this._spawn('/bin/sh', ['-c', DNS_SD_KEEPER, 'dns-sd-keeper', DNS_SD, ...args],
+      { stdio: ['pipe', 'pipe', 'pipe'] });
+    if (!this.kids.size) process.on('exit', this.killAll);
+    this.kids.add(child);
+    let over = false;
+    const end = (reason) => {
+      if (over) return;
+      over = true;
+      this.kids.delete(child);
+      if (!this.kids.size) process.removeListener('exit', this.killAll);
+      onEnd(reason);
+    };
+    child.on('error', (err) => end(`could not run dns-sd: ${err.message}`));
+    child.on('exit', (code, signal) => end(code === 126 || code === 127
+      ? `could not run dns-sd (exit code ${code})` // the shell's "cannot run it" codes
+      : `dns-sd stopped (${signal || `exit code ${code}`})`));
+    if (child.stdin) child.stdin.on('error', () => { /* never written to */ });
+    const lines = (stream, handle) => {
+      if (!stream) return;
+      if (stream.setEncoding) stream.setEncoding('utf8');
+      let rest = '';
+      stream.on('data', (chunk) => {
+        const parts = (rest + chunk).split('\n');
+        rest = parts.pop();
+        parts.forEach(handle);
+      });
+    };
+    lines(child.stdout, onLine);
+    lines(child.stderr, (line) => { if (line.trim()) this._log(`[discovery] dns-sd: ${line.trim()}`); });
+    return child;
+  }
+}
+
+// `dns-sd -B` line -> the instance name that appeared, or null:
+//   <time>  Add <flags> <interface> <domain> <type> <Name>
+// Interface 1 is the Mac's loopback: nobody else is on it.
+function browsedName(line) {
+  const m = /\sAdd\s+\S+\s+(-?\d+)\s+\S+\s+\S+\s+(.+?)\s*$/.exec(line);
+  return m && Number(m[1]) > 1 ? m[2] : null;
+}
+
+// `dns-sd -L` prints two lines per answer: "... can be reached at
+// <host>:<port> (interface <n>)", then the TXT record: key=value pairs
+// with a space before each and shell characters backslash-escaped.
+// Returns a line handler that calls onFound({ host, port, txt }).
+function resolveReader(onFound) {
+  let at = null;
+  return (line) => {
+    const m = /can be reached at (\S+):(\d+) \(interface/.exec(line);
+    if (m) { at = { host: m[1], port: Number(m[2]) }; return; }
+    if (!at || !line.startsWith(' ')) return;
+    const txt = {};
+    for (const raw of line.match(/(?:\\.|[^ \\])+/g) || []) {
+      const pair = raw.replace(/\\(.)/g, '$1');
+      const eq = pair.indexOf('=');
+      if (eq > 0) txt[pair.slice(0, eq)] = pair.slice(eq + 1);
+    }
+    const found = { ...at, txt };
+    at = null;
+    onFound(found);
+  };
+}
+
+// `dns-sd -G v4` line -> the IPv4 address, or null:
+//   <time>  Add <flags> <interface> <hostname> <address> <ttl>
+// (a failed lookup has words after the ttl).
+function lookedUpAddress(line) {
+  const m = /\sAdd\s.*\s(\d+\.\d+\.\d+\.\d+)\s+\d+\s*$/.exec(line);
+  return m && !m[1].startsWith('127.') ? m[1] : null;
+}
+
 class MdnsAdvertiser {
   // opts: { log, bonjour, interfaces, selfCheckMs, onDiscovery,
   //         platform, spawn }
@@ -270,24 +386,17 @@ class MdnsAdvertiser {
     this._selfCheckMs = opts.selfCheckMs != null ? opts.selfCheckMs : SELF_CHECK_MS;
     this._onDiscovery = opts.onDiscovery || null;
     this._platform = opts.platform || process.platform;
-    this._spawn = opts.spawn || childProcess.spawn;
+    this._dnsSd = new DnsSd({ spawn: opts.spawn, log: this.log });
     this._instance = null;
     this._service = null;
     this._browser = null;
     this._checkInstance = null;
     this._checkTimer = null;
     // macOS path: the current registration ({ port, version, child,
-    // name }), the replaced one still exiting, and every dns-sd process
-    // alive right now.
+    // name }), the replaced one still exiting, and the running check.
     this._native = null;
     this._retiring = null;
     this._nativeCheck = null;
-    this._kids = new Set();
-    this._killKids = () => {
-      for (const kid of this._kids) {
-        try { kid.kill(); } catch { /* already gone */ }
-      }
-    };
     this.advertisedPort = null;
     this.interfaceAddress = null;
     this.interfaceName = null;
@@ -401,38 +510,6 @@ class MdnsAdvertiser {
 
   // --- macOS: announce through mDNSResponder (header lesson 5) -------------
 
-  // Run dns-sd, hand each output line to onLine, and call onEnd(reason)
-  // once when the process is over or never started. While any dns-sd
-  // runs, a process 'exit' hook is armed as the backstop for exits that
-  // skip stop(): an orphan would keep announcing an app that is gone.
-  _spawnDnsSd(args, onLine, onEnd) {
-    const child = this._spawn(DNS_SD, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    if (!this._kids.size) process.on('exit', this._killKids);
-    this._kids.add(child);
-    let over = false;
-    const end = (reason) => {
-      if (over) return;
-      over = true;
-      this._kids.delete(child);
-      if (!this._kids.size) process.removeListener('exit', this._killKids);
-      onEnd(reason);
-    };
-    child.on('error', (err) => end(`could not run dns-sd: ${err.message}`));
-    child.on('exit', (code, signal) => end(`dns-sd stopped (${signal || `exit code ${code}`})`));
-    const lines = (stream, handle) => {
-      if (!stream) return;
-      let rest = '';
-      stream.on('data', (chunk) => {
-        const parts = (rest + chunk).split('\n');
-        rest = parts.pop();
-        parts.forEach(handle);
-      });
-    };
-    lines(child.stdout, onLine);
-    lines(child.stderr, (line) => { if (line.trim()) this.log(`[discovery] dns-sd: ${line.trim()}`); });
-    return child;
-  }
-
   _startNative(port, version) {
     const run = { port, version, child: null, name: null };
     this._native = run;
@@ -444,7 +521,7 @@ class MdnsAdvertiser {
       this.log(`[discovery] announcing _${SERVICE_TYPE}._tcp "${SERVICE_NAME}" on port ${port} through macOS (dns-sd)`);
       this._armNativeTimeout(run);
       try {
-        run.child = this._spawnDnsSd(nativeRegisterArgs({ port, version }),
+        run.child = this._dnsSd.run(nativeRegisterArgs({ port, version }),
           (line) => this._onRegisterLine(run, line),
           (reason) => this._nativeFailed(run, reason));
       } catch (err) {
@@ -454,7 +531,7 @@ class MdnsAdvertiser {
     // A replaced registration must be gone first: while mDNSResponder
     // still holds the old one, it would rename ours to "... (2)".
     const old = this._retiring;
-    if (old && this._kids.has(old)) {
+    if (old && this._dnsSd.kids.has(old)) {
       const force = setTimeout(() => { try { old.kill('SIGKILL'); } catch { /* gone */ } }, RETIRE_MS);
       if (force.unref) force.unref();
       old.once('exit', () => { clearTimeout(force); launch(); });
@@ -503,7 +580,7 @@ class MdnsAdvertiser {
     this._endNativeCheck();
     if (this._native && this._native.child) this._retiring = this._native.child;
     this._native = null;
-    this._killKids();
+    this._dnsSd.killAll();
   }
 
   // The macOS self-check asks mDNSResponder from separate dns-sd
@@ -528,28 +605,20 @@ class MdnsAdvertiser {
         this._setDiscovery('problem', `self-check could not run: ${reason}`);
       };
       try {
-        check.kids.push(this._spawnDnsSd(args, (line) => { if (live()) onLine(line); }, broken));
+        check.kids.push(this._dnsSd.run(args, (line) => { if (live()) onLine(line); }, broken));
       } catch (err) { broken(err.message); }
     };
     const type = `_${SERVICE_TYPE}._tcp`;
     let resolving = false;
-    let portSeen = false;
     look(['-B', type, 'local'], (line) => {
-      // <time>  Add <flags> <interface> <domain> <type> <Name>
-      const m = /\sAdd\s+\S+\s+(-?\d+)\s+\S+\s+\S+\s+(.+?)\s*$/.exec(line);
-      // Interface 1 is the Mac's loopback: nobody else is on it.
-      if (resolving || !m || Number(m[1]) <= 1 || m[2] !== run.name) return;
+      if (resolving || browsedName(line) !== run.name) return;
       resolving = true;
-      look(['-L', run.name, type, 'local'], (found) => {
-        // "... can be reached at <host>:<port> (interface <n>)", then
-        // the TXT record on the next line.
-        const at = /can be reached at \S+:(\d+) \(interface/.exec(found);
-        if (at) { portSeen = Number(at[1]) === run.port; return; }
-        if (!portSeen || !found.split(' ').includes('app=deskhub-companion')) return;
+      look(['-L', run.name, type, 'local'], resolveReader(({ port, txt }) => {
+        if (port !== run.port || txt.app !== 'deskhub-companion') return;
         this._endNativeCheck();
         this.log('[discovery] self-check ok: macOS is announcing this app on the network');
         this._setDiscovery('ok', 'announced by macOS on this network');
-      });
+      }));
     });
   }
 
@@ -728,8 +797,11 @@ function hostsFromServices(services, { ownPort, ownAddresses = [] } = {}) {
 
 // Browse for `ms` milliseconds and resolve the list. Never rejects: a
 // browse that cannot start resolves { hosts: [], error } so the window
-// can say why in plain words.
-function browseHosts({ ms = 4000, ownPort, ownAddresses, bonjour } = {}) {
+// can say why in plain words. On macOS the search goes through the
+// system responder (header lesson 5); platform and spawn are for tests.
+function browseHosts({ ms = 4000, ownPort, ownAddresses, bonjour,
+  platform = process.platform, spawn } = {}) {
+  if (platform === 'darwin' && !bonjour) return browseHostsNative({ ms, ownPort, ownAddresses, spawn });
   return new Promise((resolve) => {
     let instance; let browser;
     let mdnsError = '';
@@ -760,6 +832,48 @@ function browseHosts({ ms = 4000, ownPort, ownAddresses, bonjour } = {}) {
       const hosts = hostsFromServices(found, { ownPort, ownAddresses });
       resolve({ hosts, error: hosts.length ? '' : mdnsError });
     }, ms);
+  });
+}
+
+// The same search through dns-sd: browse for names, resolve each to a
+// host and port, look up the host's address. Whatever has been answered
+// after `ms` is the list; a lookup that fails only loses its own host.
+function browseHostsNative({ ms, ownPort, ownAddresses, spawn }) {
+  return new Promise((resolve) => {
+    const dnsSd = new DnsSd({ spawn });
+    const type = `_${SERVICE_TYPE}._tcp`;
+    const found = new Map(); // name -> a sighting hostsFromServices reads
+    let done = false;
+    let timer = null;
+    const finish = (why) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      dnsSd.killAll();
+      const hosts = hostsFromServices(found.values(), { ownPort, ownAddresses });
+      resolve({ hosts, error: why && !hosts.length ? `could not search this network: ${why}` : '' });
+    };
+    const look = (args, onLine, onEnd) => {
+      try {
+        dnsSd.run(args, (line) => { if (!done) onLine(line); }, onEnd);
+      } catch (err) { onEnd(`could not run dns-sd: ${err.message}`); }
+    };
+    const lost = () => { /* this one host stays out of the list */ };
+    timer = setTimeout(() => finish(), ms);
+    look(['-B', type, 'local'], (line) => {
+      const name = browsedName(line);
+      if (!name || found.has(name) || found.size >= MAX_LOOKUPS) return;
+      const svc = { name, addresses: [] };
+      found.set(name, svc);
+      look(['-L', name, type, 'local'], resolveReader((at) => {
+        if (svc.host) return; // the same answer, on another interface
+        Object.assign(svc, at);
+        look(['-G', 'v4', at.host], (reply) => {
+          const address = lookedUpAddress(reply);
+          if (address) svc.addresses.push(address);
+        }, lost);
+      }), lost);
+    }, finish);
   });
 }
 
