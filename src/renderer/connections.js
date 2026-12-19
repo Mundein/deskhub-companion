@@ -245,7 +245,7 @@ var Connections = (() => {
           view: (ctx, ui) => h('div', { class: 'step-extra' }, [
             schematic(true),
             valueBox(ctx.status.redirectUri, ui),
-            h('p', { class: 'step-note', text: 'When it asks which APIs you plan to use, tick Web API. Then save the app.' }),
+            h('p', { class: 'step-note', text: 'Then tick the agreement box at the bottom and choose Save. Spotify does not ask which APIs you plan to use on this form.' }),
           ]),
           cta: 'Added and saved',
           then: 'values',
