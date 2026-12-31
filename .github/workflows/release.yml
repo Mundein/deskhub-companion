@@ -20,12 +20,20 @@
 # A manual workflow_dispatch run exercises ONLY the macOS job (the
 # Windows job's steps assume a tag) and keeps everything it builds as
 # workflow run artifacts - a dispatch run never touches any Release.
+#
+# Tag pushes no longer trigger this workflow (changed 2026-12-30).
+# Releases are published from checksum-verified build kits by the
+# publish script, which creates each version tag at main's HEAD; this
+# repo's source tree is not the release source and its package.json
+# is not the shipped version. Every tag run therefore died at the
+# version check (v1.9.5 tag vs package.json 1.4.3) and sent a failure
+# notification, and had the check ever passed, the jobs would have
+# built the stale source tree and attached it to the release. The
+# tag-only steps below stay in place, inert, for a future return to
+# building releases from this tree.
 name: release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:
